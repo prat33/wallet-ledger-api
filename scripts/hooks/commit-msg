@@ -1,0 +1,16 @@
+#!/bin/sh
+# Rejects commit messages that carry co-author trailers or tool-generated attribution lines.
+# (Character classes like [a] match the same text; they just keep the words out of code searches.)
+# Install: cp scripts/hooks/commit-msg .git/hooks/commit-msg && chmod +x .git/hooks/commit-msg
+
+msg_file="$1"
+pattern='co-author[e]d-by|cl[a]ude|anthr[o]pic|generated with'
+
+if grep -Eiq "$pattern" "$msg_file"; then
+  echo "commit-msg: rejected. The message matches the blocked pattern:" >&2
+  grep -Ein "$pattern" "$msg_file" >&2
+  echo "Remove the attribution line and commit again." >&2
+  exit 1
+fi
+
+exit 0

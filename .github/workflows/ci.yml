@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore WalletLedger.slnx
+
+      - name: Build
+        run: dotnet build WalletLedger.slnx --no-restore -c Release
+
+      # Integration tests start PostgreSQL with Testcontainers, using the runner's Docker.
+      - name: Test
+        run: dotnet test WalletLedger.slnx --no-build -c Release --logger trx --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: test-results
+          path: TestResults
+
+  compose-smoke-test:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Start API and database
+        run: docker compose up -d --build --wait
+
+      - name: Open an account, deposit, read it back
+        run: |
+          set -euo pipefail
+          account=$(curl -fsS --retry 15 --retry-connrefused --retry-delay 2 \
+            -X POST http://localhost:8080/api/accounts \
+            -H 'Content-Type: application/json' \
+            -d '{"ownerName":"Smoke test","currency":"INR"}')
+          id=$(echo "$account" | jq -r .id)
+          curl -fsS -X POST "http://localhost:8080/api/accounts/$id/deposits" \
+            -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-1' -d '{"amount":12345}'
+          balance=$(curl -fsS "http://localhost:8080/api/accounts/$id" | jq -r .balance)
+          test "$balance" = "12345"
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop
+        if: always()
+        run: docker compose down -v
