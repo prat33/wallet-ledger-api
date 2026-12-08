@@ -37,10 +37,30 @@ jobs:
           name: test-results
           path: TestResults
 
+  dashboard:
+    name: Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+      - name: Type-check and build
+        run: npm run build
+
   compose-smoke-test:
     name: Docker Compose smoke test
     runs-on: ubuntu-latest
-    needs: build-and-test
+    needs: [build-and-test, dashboard]
     steps:
       - uses: actions/checkout@v5
 
@@ -74,6 +94,12 @@ jobs:
             sleep 1
           done
           test "$count" -ge 2
+
+      - name: Dashboard and real-time hub are served
+        run: |
+          set -euo pipefail
+          curl -fsS http://localhost:8080/ | grep -q '<title>Wallet dashboard</title>'
+          curl -fsS -X POST 'http://localhost:8080/hubs/wallet/negotiate?negotiateVersion=1' | jq -e .connectionToken
 
       - name: Show logs on failure
         if: failure()

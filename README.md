@@ -3,9 +3,9 @@
 [![CI](https://github.com/prat33/wallet-ledger-api/actions/workflows/ci.yml/badge.svg)](https://github.com/prat33/wallet-ledger-api/actions/workflows/ci.yml)
 
 A wallet backend built on a **double-entry ledger**, in ASP.NET Core (.NET 10), PostgreSQL,
-RabbitMQ and Redis. It supports accounts, deposits, withdrawals, transfers, payouts to outside banks,
-balances, history and notifications. It is built to stay correct when requests are retried, arrive at the
-same time, or when a process crashes half-way through:
+RabbitMQ and Redis, with a live React + TypeScript dashboard. It supports accounts, deposits,
+withdrawals, transfers, payouts to outside banks, balances, history and notifications. It is built to
+stay correct when requests are retried, arrive at the same time, or when a process crashes half-way through:
 
 - **Idempotency keys:** a retried request never moves money twice.
 - **Optimistic concurrency:** parallel transfers on the same account never lose an update.
@@ -14,16 +14,19 @@ same time, or when a process crashes half-way through:
   and no event announces a change that rolled back.
 - **Crash recovery:** a payout interrupted at any step (even by `kill -9`) is finished by another worker,
   with the money sent exactly once.
+- **Live updates:** balances and activity change on screen the moment a transaction commits, pushed over SignalR.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    client([HTTP client]) -->|JSON + Idempotency-Key| api
+    client([Dashboard / HTTP client]) -->|JSON + Idempotency-Key| api
+    api -.->|SignalR push| client
 
     subgraph api [Wallet.Api]
         controllers[Controllers<br/>validation, ProblemDetails]
         limiter[Rate limiter]
+        hub[WalletHub<br/>SignalR]
     end
 
     subgraph worker [Wallet.Worker]
@@ -46,6 +49,7 @@ flowchart LR
     dispatcher -->|poll outbox| pg
     dispatcher -->|publish| mq{{RabbitMQ}}
     mq --> consumer
+    mq -->|private queue per API instance| hub
     consumer -->|notifications| pg
     payouts -->|idempotent call| bank[Outside bank<br/>Wallet.FakeBank]
 ```
@@ -153,6 +157,24 @@ graceful shutdown and starts a fresh worker. The test asserts:
 - the bank recorded a single payout, with a second request only as an idempotent replay;
 - the in-transit account holds exactly the pending payouts.
 
+### Real-time dashboard
+
+The API serves a React + TypeScript dashboard (`dashboard/`, built with Vite) from the same origin,
+so no CORS setup is needed. It opens accounts, moves money, follows payouts and shows balances and
+activity as they change.
+
+- **Push path:** ledger commit → outbox → RabbitMQ → the API's `RealtimeEventsService` → SignalR
+  group `account:{id}` → the browsers watching that account. Pushes come from committed events only,
+  so the screen never shows money that later rolled back.
+- **Scaling out:** every API instance binds its own private, auto-deleted queue, so every instance sees
+  every event and pushes it to its own connections. That removes the need for a SignalR backplane.
+- **Missed pushes are harmless:** SignalR forgets group membership when a connection drops. After a
+  reconnect, the dashboard watches its accounts again and reloads them from the API. It also ignores a
+  push it has already shown, or one older than the balance it has.
+- **Retries in the browser:** a money form keeps its `Idempotency-Key` when the outcome is unknown
+  (network error, 5xx, 409, 429). Pressing *Retry* re-sends the same request, so a click during a network
+  blip can't move money twice. Editing the form drops the key, because it's a different request now.
+
 ### Redis
 
 - **Idempotency cache:** replays are answered from Redis without touching PostgreSQL. The database row
@@ -196,6 +218,7 @@ and count towards the rate limit.
 | `POST` | `/api/transfers` | `{ "fromAccountId": "…", "toAccountId": "…", "amount": 2500 }` |
 | `POST` | `/api/accounts/{id}/payouts` | `{ "amount": 2500, "destination": "ACC-123" }` → `202` |
 | `GET` | `/api/payouts/{id}` | `Pending`, `Completed` or `Reversed` |
+| WS | `/hubs/wallet` | SignalR hub: call `Watch(accountId)`, receive `AccountUpdated` |
 
 Supported currencies: INR, USD, EUR, GBP. The demo bank rejects destinations starting with
 `REJECT`, and fails twice before accepting destinations starting with `FLAKY`.
@@ -218,6 +241,7 @@ has ready-made requests.
 
 ```bash
 docker compose up --build
+# Dashboard:    http://localhost:8080
 # API:          http://localhost:8080/swagger
 # RabbitMQ UI:  http://localhost:15672 (guest / guest)
 # Postgres:     localhost:5433 (wallet / wallet)
@@ -231,6 +255,18 @@ dotnet run --project src/Wallet.Api --launch-profile http      # http://localhos
 dotnet run --project src/Wallet.FakeBank --launch-profile http # http://localhost:5139
 dotnet run --project src/Wallet.Worker                         # payouts (+ outbox if RabbitMQ is up)
 ```
+
+For the dashboard, either build it once into the API's `wwwroot` and open http://localhost:5197, or run
+Vite's dev server, which proxies API and hub calls to the API:
+
+```bash
+cd dashboard && npm ci
+npm run build   # → src/Wallet.Api/wwwroot
+npm run dev     # http://localhost:5173 with hot reload
+```
+
+Without RabbitMQ the dashboard still works, but it refreshes after your own actions instead of
+receiving live pushes.
 
 Migrations are applied by the API on startup in Development (`Database:MigrateOnStartup`). A production
 deploy would run them as a separate release step (`dotnet ef migrations bundle`).
@@ -251,13 +287,18 @@ dotnet test
   - Events must flow outbox → RabbitMQ → notifications, and a duplicated message must be projected once.
   - Payouts must complete, be refunded on rejection, survive bank outages, and **survive a killed worker process**.
   - Redis must serve replays, and must rate-limit money-moving requests.
+  - SignalR must push a deposit to a watching dashboard, only to connections watching that account,
+    and must refuse to watch unknown accounts.
+- **Dashboard tests** (`dashboard/`, Vitest) cover amount parsing without floating point, and the live-feed
+  merge rules: no duplicates, and never rolling a balance back.
 
-Testcontainers needs Docker. Without it, set `WALLET_TEST_CONNECTION_STRING` (for example
+Run the dashboard tests with `cd dashboard && npm test`. Testcontainers needs Docker. Without it, set `WALLET_TEST_CONNECTION_STRING` (for example
 `Host=localhost;Database=wallet_tests;Username=wallet;Password=wallet`). You can also set
 `WALLET_TEST_RABBITMQ` and `WALLET_TEST_REDIS`; tests needing a missing service are skipped.
 
-CI (GitHub Actions) runs all tests. It then starts the full Compose stack and drives a deposit and a
-payout end to end, through the worker, the fake bank and RabbitMQ.
+CI (GitHub Actions) runs all tests and type-checks and builds the dashboard. It then starts the full Compose
+stack, drives a deposit and a payout end to end through the worker, the fake bank and RabbitMQ, and
+checks that the dashboard and the SignalR hub are served.
 
 ## Project layout
 
@@ -266,12 +307,13 @@ src/
   Wallet.Domain/          entities and business rules, no dependencies
   Wallet.Application/     use cases, idempotency + retry, outbox events, payout processor, ports
   Wallet.Infrastructure/  EF Core, migrations, RabbitMQ, Redis, bank HTTP client
-  Wallet.Api/             controllers, error mapping, rate limiting, composition root
+  Wallet.Api/             controllers, error mapping, rate limiting, SignalR hub, composition root
   Wallet.Worker/          background host: outbox dispatcher, notifications consumer, payouts
   Wallet.FakeBank/        stand-in for an outside bank's payout API
 tests/
   Wallet.UnitTests/
   Wallet.IntegrationTests/
+dashboard/                React + TypeScript (Vite) dashboard, served by the API
 ```
 
 Commit hook: `scripts/hooks/commit-msg` enforces the repo's commit-message policy. Install it with
@@ -279,5 +321,4 @@ Commit hook: `scripts/hooks/commit-msg` enforces the repo's commit-message polic
 
 ## Roadmap
 
-- **Stage 3, real time:** SignalR balance updates and a React + TypeScript dashboard.
 - **Stage 4, cloud:** JWT auth, Azure deployment, Serilog structured logging, health checks.

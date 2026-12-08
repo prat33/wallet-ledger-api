@@ -7,3 +7,6 @@ tests/
 .vs/
 .vscode/
 *.md
+**/node_modules/
+src/Wallet.Api/wwwroot/
+dashboard/dist/
