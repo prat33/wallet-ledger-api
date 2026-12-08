@@ -5,6 +5,8 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using Wallet.Application.Accounts;
 using Wallet.Application.Ledger;
+using Wallet.Application.Notifications;
+using Wallet.Application.Payouts;
 
 namespace Wallet.IntegrationTests.Infrastructure;
 
@@ -44,6 +46,15 @@ public sealed class WalletClient(HttpClient http)
 
     public Task<HttpResponseMessage> TransferAsync(Guid from, Guid to, long amount, string? key) =>
         PostAsync("/api/transfers", new { fromAccountId = from, toAccountId = to, amount }, key);
+
+    public Task<HttpResponseMessage> RequestPayoutAsync(Guid accountId, long amount, string destination, string? key) =>
+        PostAsync($"/api/accounts/{accountId}/payouts", new { amount, destination }, key);
+
+    public async Task<PayoutDto> GetPayoutAsync(Guid id) =>
+        (await http.GetFromJsonAsync<PayoutDto>($"/api/payouts/{id}", Json))!;
+
+    public async Task<IReadOnlyList<NotificationDto>> GetNotificationsAsync(Guid accountId) =>
+        (await http.GetFromJsonAsync<List<NotificationDto>>($"/api/accounts/{accountId}/notifications", Json))!;
 
     /// <summary>
     /// What a well-behaved client does: on 409 it retries with the SAME idempotency key, so the

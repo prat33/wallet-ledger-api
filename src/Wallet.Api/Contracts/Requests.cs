@@ -24,3 +24,10 @@ public sealed record TransferRequest(
     Guid FromAccountId,
     Guid ToAccountId,
     [Range(1, long.MaxValue, ErrorMessage = "Amount must be a positive number of minor units.")] long Amount);
+
+/// <summary>Sends money to a bank account outside the system.</summary>
+/// <param name="Amount">Amount in minor units (paise, cents).</param>
+/// <param name="Destination">Bank account or UPI id. Destinations starting with "REJECT" are refused by the demo bank.</param>
+public sealed record PayoutRequest(
+    [Range(1, long.MaxValue, ErrorMessage = "Amount must be a positive number of minor units.")] long Amount,
+    [Required, StringLength(Payout.MaxDestinationLength, MinimumLength = 1)] string Destination);

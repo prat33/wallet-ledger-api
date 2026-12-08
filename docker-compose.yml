@@ -1,3 +1,9 @@
+# The whole system: API, worker, PostgreSQL, RabbitMQ, Redis and a fake outside bank.
+x-wallet-env: &wallet-env
+  ConnectionStrings__Wallet: "Host=db;Port=5432;Database=wallet;Username=wallet;Password=wallet;Maximum Pool Size=40"
+  ConnectionStrings__Redis: "redis:6379"
+  RabbitMq__ConnectionString: "amqp://guest:guest@rabbitmq:5672"
+
 services:
   db:
     image: postgres:17-alpine
@@ -16,17 +22,58 @@ services:
       timeout: 3s
       retries: 15
 
-  api:
-    build: .
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    ports:
+      - "15672:15672" # management UI: http://localhost:15672 (guest / guest)
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  fakebank:
+    build:
+      context: .
+      target: fakebank
     environment:
+      # One request in five fails with 503, to show payouts being retried.
+      FakeBank__TransientFailureRate: "0.2"
+
+  api:
+    build:
+      context: .
+      target: api
+    environment:
+      <<: *wallet-env
       ASPNETCORE_ENVIRONMENT: Development
-      ConnectionStrings__Wallet: "Host=db;Port=5432;Database=wallet;Username=wallet;Password=wallet;Maximum Pool Size=50"
       Database__MigrateOnStartup: "true"
     ports:
       - "8080:8080"
     depends_on:
-      db:
-        condition: service_healthy
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  worker:
+    build:
+      context: .
+      target: worker
+    environment:
+      <<: *wallet-env
+      PayoutProvider__BaseUrl: "http://fakebank:8080"
+    depends_on:
+      api: { condition: service_started } # the API applies migrations
+      rabbitmq: { condition: service_healthy }
+      fakebank: { condition: service_started }
 
 volumes:
   pgdata:

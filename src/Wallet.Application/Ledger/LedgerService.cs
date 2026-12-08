@@ -17,7 +17,8 @@ public sealed record TransactionDto(
 }
 
 /// <summary>The money-moving use cases. Every one runs through <see cref="IdempotentExecutor"/>.</summary>
-public sealed class LedgerService(IWalletDbContext db, IdempotentExecutor executor, TimeProvider clock)
+public sealed class LedgerService(
+    IWalletDbContext db, IdempotentExecutor executor, LedgerWriter writer, TimeProvider clock)
 {
     public Task<TransactionDto> DepositAsync(
         Guid accountId, long amount, string idempotencyKey, CancellationToken cancellationToken) =>
@@ -27,7 +28,7 @@ public sealed class LedgerService(IWalletDbContext db, IdempotentExecutor execut
             async () =>
             {
                 var account = await LoadCustomerAsync(accountId, cancellationToken);
-                return Record(LedgerTransaction.Deposit(account, amount, clock.GetUtcNow()));
+                return Record(LedgerTransaction.Deposit(account, amount, clock.GetUtcNow()), account);
             },
             cancellationToken);
 
@@ -39,7 +40,7 @@ public sealed class LedgerService(IWalletDbContext db, IdempotentExecutor execut
             async () =>
             {
                 var account = await LoadCustomerAsync(accountId, cancellationToken);
-                return Record(LedgerTransaction.Withdraw(account, amount, clock.GetUtcNow()));
+                return Record(LedgerTransaction.Withdraw(account, amount, clock.GetUtcNow()), account);
             },
             cancellationToken);
 
@@ -59,13 +60,13 @@ public sealed class LedgerService(IWalletDbContext db, IdempotentExecutor execut
                 var to = accounts.SingleOrDefault(a => a.Id == toAccountId)
                          ?? throw new NotFoundException("Account", toAccountId);
 
-                return Record(LedgerTransaction.Transfer(from, to, amount, clock.GetUtcNow()));
+                return Record(LedgerTransaction.Transfer(from, to, amount, clock.GetUtcNow()), from, to);
             },
             cancellationToken);
 
-    private TransactionDto Record(LedgerTransaction transaction)
+    private TransactionDto Record(LedgerTransaction transaction, params Account[] touched)
     {
-        db.Transactions.Add(transaction);
+        writer.Post(transaction, touched);
         return TransactionDto.From(transaction);
     }
 

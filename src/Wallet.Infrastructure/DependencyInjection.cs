@@ -2,7 +2,13 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Wallet.Application.Abstractions;
+using Wallet.Application.Payouts;
+using Wallet.Infrastructure.Caching;
+using Wallet.Infrastructure.Messaging;
+using Wallet.Infrastructure.Payouts;
 using Wallet.Infrastructure.Persistence;
 
 namespace Wallet.Infrastructure;
@@ -23,6 +29,29 @@ public static class DependencyInjection
             Configure(options, connectionString);
         });
         services.AddScoped<IWalletDbContext>(sp => sp.GetRequiredService<WalletDbContext>());
+
+        // Payouts: the lease queue and the HTTP client for the outside bank.
+        services.AddScoped<IPayoutQueue, PayoutQueue>();
+        services.AddOptions<PayoutProviderOptions>().BindConfiguration(PayoutProviderOptions.SectionName);
+        services.AddHttpClient<IPayoutProvider, HttpPayoutProvider>((sp, client) =>
+        {
+            var settings = sp.GetRequiredService<IOptions<PayoutProviderOptions>>().Value;
+            client.BaseAddress = new Uri(settings.BaseUrl.TrimEnd('/') + "/");
+            client.Timeout = settings.Timeout;
+        });
+
+        // Redis: idempotency cache and distributed rate limiting. Both switch off when Redis isn't configured.
+        services.AddSingleton<RedisConnection>();
+        services.Replace(ServiceDescriptor.Singleton<IIdempotencyCache, RedisIdempotencyCache>());
+        services.AddOptions<RateLimitingOptions>().BindConfiguration(RateLimitingOptions.SectionName);
+        services.AddSingleton<IRateLimiter, RedisRateLimiter>();
+
+        // RabbitMQ: outbox publishing and subscriptions.
+        services.AddOptions<RabbitMqOptions>().BindConfiguration(RabbitMqOptions.SectionName);
+        services.AddSingleton<RabbitMqConnection>();
+        services.AddSingleton<RabbitMqSubscriber>();
+        services.AddScoped<OutboxDispatcher>();
+
         return services;
     }
 

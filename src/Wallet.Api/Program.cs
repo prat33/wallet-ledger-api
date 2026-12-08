@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Wallet.Api.Errors;
+using Wallet.Api.RateLimiting;
 using Wallet.Application;
 using Wallet.Infrastructure;
 using Wallet.Infrastructure.Persistence;
@@ -40,6 +41,10 @@ if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
     await using var scope = app.Services.CreateAsyncScope();
     await scope.ServiceProvider.GetRequiredService<WalletDbContext>().Database.MigrateAsync();
 }
+
+app.UseRouting();
+// After routing (so the endpoint and its [MoneyMovement] marker are known), before the controller runs.
+app.UseMiddleware<MoneyMovementRateLimitMiddleware>();
 
 app.MapControllers();
 

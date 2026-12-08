@@ -1,5 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Wallet.Application.Idempotency;
+using Wallet.Application.Messaging;
+using Wallet.Application.Notifications;
 using Wallet.Domain;
 
 namespace Wallet.Application.Abstractions;
@@ -17,6 +19,10 @@ public interface IWalletDbContext
     DbSet<LedgerTransaction> Transactions { get; }
     DbSet<LedgerEntry> Entries { get; }
     DbSet<IdempotencyRecord> IdempotencyRecords { get; }
+    DbSet<OutboxMessage> OutboxMessages { get; }
+    DbSet<Payout> Payouts { get; }
+    DbSet<Notification> Notifications { get; }
+    DbSet<ProcessedMessage> ProcessedMessages { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 

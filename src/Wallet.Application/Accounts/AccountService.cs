@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Wallet.Application.Abstractions;
 using Wallet.Application.Common;
+using Wallet.Application.Notifications;
 using Wallet.Domain;
 
 namespace Wallet.Application.Accounts;
@@ -54,6 +55,20 @@ public sealed class AccountService(IWalletDbContext db, TimeProvider clock)
             .ToListAsync(cancellationToken);
 
         return new PagedResult<HistoryItemDto>(items, page, pageSize, total);
+    }
+
+    /// <summary>Newest first. Built asynchronously by the worker, so it can lag a moment behind the ledger.</summary>
+    public async Task<IReadOnlyList<NotificationDto>> GetNotificationsAsync(
+        Guid accountId, int limit, CancellationToken cancellationToken)
+    {
+        await FindCustomerAsync(accountId, cancellationToken);
+
+        return await db.Notifications.AsNoTracking()
+            .Where(n => n.AccountId == accountId)
+            .OrderByDescending(n => n.Id)
+            .Take(limit)
+            .Select(n => new NotificationDto(n.Id, n.Kind, n.Amount, n.Text, n.CreatedAt))
+            .ToListAsync(cancellationToken);
     }
 
     private async Task<Account> FindCustomerAsync(Guid id, CancellationToken cancellationToken) =>

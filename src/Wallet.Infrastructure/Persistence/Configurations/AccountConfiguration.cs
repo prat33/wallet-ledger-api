@@ -24,15 +24,21 @@ internal sealed class AccountConfiguration : IEntityTypeConfiguration<Account>
         // "WHERE xmin = @original" to every UPDATE; zero rows affected means a concurrent change.
         builder.Property(a => a.Version).IsRowVersion();
 
-        // One external-funds account per supported currency, created by the migration.
-        builder.HasData(Currencies.Supported.Select(currency => new
+        // Two system accounts per supported currency, created by migrations.
+        builder.HasData(Currencies.Supported.SelectMany(currency => new[]
         {
-            Id = Currencies.ExternalAccountId(currency),
-            OwnerName = $"External funds ({currency})",
-            Currency = currency,
-            Type = AccountType.System,
-            Balance = 0L,
-            CreatedAt = SeedDate,
+            SystemAccount(Currencies.ExternalAccountId(currency), $"External funds ({currency})", currency),
+            SystemAccount(Currencies.InTransitAccountId(currency), $"Payouts in transit ({currency})", currency),
         }));
     }
+
+    private static object SystemAccount(Guid id, string name, string currency) => new
+    {
+        Id = id,
+        OwnerName = name,
+        Currency = currency,
+        Type = AccountType.System,
+        Balance = 0L,
+        CreatedAt = SeedDate,
+    };
 }

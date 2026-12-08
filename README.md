@@ -2,13 +2,18 @@
 
 [![CI](https://github.com/prat33/wallet-ledger-api/actions/workflows/ci.yml/badge.svg)](https://github.com/prat33/wallet-ledger-api/actions/workflows/ci.yml)
 
-A wallet backend built on a **double-entry ledger**, in ASP.NET Core (.NET 10) and PostgreSQL.
-It supports accounts, deposits, withdrawals, transfers, balances and paged history. It is built to stay correct when requests are
-retried or arrive at the same time:
+A wallet backend built on a **double-entry ledger**, in ASP.NET Core (.NET 10), PostgreSQL,
+RabbitMQ and Redis. It supports accounts, deposits, withdrawals, transfers, payouts to outside banks,
+balances, history and notifications. It is built to stay correct when requests are retried, arrive at the
+same time, or when a process crashes half-way through:
 
 - **Idempotency keys:** a retried request never moves money twice.
 - **Optimistic concurrency:** parallel transfers on the same account never lose an update.
 - **Double-entry bookkeeping:** money is only ever moved between accounts. The ledger always sums to zero.
+- **Transactional outbox:** every ledger change publishes an event to RabbitMQ. No event is ever lost,
+  and no event announces a change that rolled back.
+- **Crash recovery:** a payout interrupted at any step (even by `kill -9`) is finished by another worker,
+  with the money sent exactly once.
 
 ## Architecture
 
@@ -18,33 +23,39 @@ flowchart LR
 
     subgraph api [Wallet.Api]
         controllers[Controllers<br/>validation, ProblemDetails]
+        limiter[Rate limiter]
     end
 
-    subgraph app [Wallet.Application]
-        services[AccountService<br/>LedgerService]
-        executor[IdempotentExecutor<br/>retry on conflict]
-        port[[IWalletDbContext]]
+    subgraph worker [Wallet.Worker]
+        dispatcher[Outbox dispatcher]
+        consumer[Notifications consumer]
+        payouts[Payout processor]
     end
 
-    subgraph domain [Wallet.Domain]
-        entities[Account<br/>LedgerTransaction<br/>LedgerEntry]
-    end
-
-    subgraph infra [Wallet.Infrastructure]
-        db[WalletDbContext<br/>EF Core mappings<br/>migrations]
+    subgraph core [Application + Domain]
+        services[Use cases<br/>ledger, payouts, idempotency]
+        entities[Account, LedgerTransaction,<br/>Payout]
     end
 
     controllers --> services
-    services --> executor
     services --> entities
-    executor --> port
-    db -. implements .-> port
-    db --> pg[(PostgreSQL)]
+    payouts --> services
+    limiter --> redis[(Redis)]
+    services -->|idempotency cache| redis
+    services --> pg[(PostgreSQL<br/>ledger + outbox)]
+    dispatcher -->|poll outbox| pg
+    dispatcher -->|publish| mq{{RabbitMQ}}
+    mq --> consumer
+    consumer -->|notifications| pg
+    payouts -->|idempotent call| bank[Outside bank<br/>Wallet.FakeBank]
 ```
 
-Dependencies point inward. **Domain** has no dependencies and holds the business rules.
-**Application** holds the use cases and depends only on Domain plus EF Core abstractions.
-**Infrastructure** implements persistence. **Api** is the HTTP layer and the composition root.
+The solution follows clean architecture, and dependencies point inward:
+
+- **Domain** has no dependencies and holds the business rules: balancing, overdrafts and the payout state machine.
+- **Application** holds the use cases. It depends only on Domain plus EF Core abstractions.
+- **Infrastructure** implements PostgreSQL, Redis, RabbitMQ and the bank client.
+- **Api** and **Worker** are thin hosts.
 
 ### What happens on a transfer
 
@@ -53,22 +64,24 @@ sequenceDiagram
     participant C as Client
     participant A as API
     participant E as IdempotentExecutor
+    participant R as Redis
     participant D as PostgreSQL
 
     C->>A: POST /api/transfers (Idempotency-Key: k1)
     A->>E: TransferAsync
+    E->>R: GET idem:k1
+    alt key seen before
+        R-->>C: 201, same transaction as before
+    end
     loop up to N attempts
-        E->>D: SELECT idempotency record k1
-        alt key already used
-            D-->>E: stored response
-            E-->>C: 201, same transaction as before
-        end
+        E->>D: SELECT idempotency record k1 (Redis may have been empty)
         E->>D: SELECT both accounts (balance, xmin)
-        Note over E: Domain checks funds, currency, builds 2 entries summing to 0
-        E->>D: one DB transaction: UPDATE accounts WHERE xmin = old, INSERT transaction + entries + key k1
+        Note over E: Domain checks funds and currency, builds 2 entries summing to 0
+        E->>D: ONE transaction: UPDATE accounts WHERE xmin = old,<br/>INSERT transaction + entries + outbox event + key k1
         alt an account changed since it was read (0 rows updated)
             D-->>E: concurrency conflict, back off with jitter, retry
         else committed
+            E->>R: SET idem:k1 (24h)
             E-->>C: 201 Created
         end
     end
@@ -79,12 +92,75 @@ sequenceDiagram
 | Table | Purpose |
 |---|---|
 | `accounts` | One row per wallet. `balance` is a cached total in minor units. `xmin` is the concurrency token. |
-| `ledger_transactions` | One row per business operation: `Deposit`, `Withdrawal` or `Transfer`. |
+| `ledger_transactions` | One row per business operation: `Deposit`, `Withdrawal`, `Transfer`, `PayoutReserved`, `PayoutSettled` or `PayoutReversed`. |
 | `ledger_entries` | Signed amounts per account. The entries of each transaction sum to zero. |
 | `idempotency_records` | Key, request fingerprint and the stored response for every money-moving request. |
+| `outbox_messages` | Events waiting for (or already given to) RabbitMQ, written in the same transaction as the ledger change. |
+| `payouts` | Payouts to outside banks: status, attempts, retry time, lease. The recovery log of the multi-step operation. |
+| `notifications` / `processed_messages` | Read model built from events, and the inbox that makes consuming them idempotent. |
 
-Deposits and withdrawals post against a seeded **external funds** account per currency, so
-money entering or leaving the system is also a balanced double entry.
+Each currency has two seeded system accounts:
+
+- **External funds** is the other side of deposits, withdrawals and settled payouts.
+- **Payouts in transit** holds money reserved for payouts the bank hasn't confirmed yet.
+
+## Reliability
+
+### Transactional outbox → RabbitMQ → worker
+
+Saving to the database and then publishing to a broker is two systems. A crash between the two
+either loses the event or announces a write that never committed. Instead:
+
+1. The ledger write and an `outbox_messages` row commit in **one** PostgreSQL transaction.
+2. The worker's dispatcher claims unpublished rows with `FOR UPDATE SKIP LOCKED`, so several dispatchers can run side by side.
+3. It publishes each row with **publisher confirms**, and marks it published only after RabbitMQ acknowledged it.
+4. A crash before step 3 finishes leads to a re-publish, which is a duplicate, never a loss.
+5. The consumer records each message id in `processed_messages` in the same transaction as its side
+   effects (the inbox pattern). That makes duplicates no-ops: at-least-once delivery becomes effectively once.
+6. A message whose handler throws is not redelivered forever. It goes to a **dead-letter queue**.
+
+### Payouts: a multi-step operation that survives crashes
+
+A payout sends money to a bank outside the system, so it can't be one database transaction.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Pending: API: reserve funds + create payout (1 transaction)
+    Pending --> Pending: bank unreachable → retry later (backoff)
+    Pending --> Completed: bank accepted → settle in-transit → external
+    Pending --> Reversed: bank rejected → refund in-transit → customer
+```
+
+The `payouts` row is the recovery log:
+
+- **Claim under a lease.** A worker claims a due payout with one atomic `UPDATE … WHERE id = (SELECT … FOR UPDATE SKIP LOCKED)`
+  that sets `locked_until`. If the worker dies, the lease runs out and another worker claims the payout.
+  Nothing has to detect the crash.
+- **Call the bank outside any DB transaction.** Locks and connections are never held across a network call.
+- **The bank call is idempotent on the payout id.** Repeating it after a crash can't send the money twice:
+  the bank returns its original answer.
+- **Compensate only on a definite "no".** A timeout or 503 means "unknown", so the payout is retried,
+  never refunded on a guess.
+- **One code path.** "Recovery" is not a separate mode: an interrupted payout is just a Pending payout
+  whose lease expired.
+
+**Kill test:** `PayoutRecoveryTests` starts the real worker executable as a separate OS process, with
+fault injection making it hang either before or after the bank call. It then kills the process with no
+graceful shutdown and starts a fresh worker. The test asserts:
+
+- the payout completes;
+- the customer was debited exactly once;
+- the bank recorded a single payout, with a second request only as an idempotent replay;
+- the in-transit account holds exactly the pending payouts.
+
+### Redis
+
+- **Idempotency cache:** replays are answered from Redis without touching PostgreSQL. The database row
+  stays the source of truth, so if Redis is down or empty the API falls back to it.
+- **Distributed rate limiting:** a fixed-window counter in Redis (`INCR` + `PEXPIRE` in one Lua script)
+  shared by all API instances. ASP.NET Core's built-in limiter counts per process, so N instances would
+  allow N times the limit. If Redis is unavailable the limiter **fails open**: losing rate limiting
+  briefly is better than refusing every payment.
 
 ## Design decisions
 
@@ -92,63 +168,72 @@ money entering or leaving the system is also a balanced double entry.
 |---|---|
 | Money is a `long` in **minor units** (1050 = 10.50) | No floating-point rounding, and integer arithmetic is exact. |
 | **Double-entry** ledger with a cached balance | Entries are the audit trail and source of truth. The cached balance makes reads O(1), and the tests check that it always equals the sum of entries. |
-| External funds account keeps **no cached balance** | Every deposit and withdrawal touches it. Updating one row for it would make that row a hot spot that serialises every request. Its balance is derived from its entries. |
+| System accounts keep **no cached balance** | Every deposit and withdrawal touches them. Updating one row for them would make it a hot spot that serialises every request. |
 | **Optimistic concurrency** on `xmin` | EF Core adds `WHERE xmin = @original` to each `UPDATE`. A stale write affects 0 rows, the request retries with fresh data, and no row lock is held while application code runs. |
-| Bounded **retry with jittered backoff** | Contention is usually short. After N attempts the API returns `409` and the client retries with the same idempotency key. |
-| `CHECK (type = 'System' OR balance >= 0)` | A database-level backstop. Even a bug in application code cannot store a negative customer balance. |
-| **Idempotency record in the same DB transaction** as the ledger write | Either both the money movement and the key exist or neither does, so a retry after a timeout is always safe. The key is the primary key, so two concurrent requests with one key cannot both commit. |
-| Request **fingerprint** stored with the key | Reusing a key for a different request is rejected with `422` instead of silently replaying the wrong result. |
-| Failed requests are **not** remembered | Nothing was written, so a later retry with the same key (for example after a deposit) can legitimately succeed. |
-| Connection pool capped at 50 | PostgreSQL allows 100 connections by default. A pool larger than the server limit fails under load instead of queueing. The parallel-transfer test caught this. |
-| `IWalletDbContext` exposes `DbSet`s, not generic repositories | A DbContext already is a unit of work plus repositories. Infrastructure translates database errors into Application exceptions, so use cases never see Npgsql types. |
-| Plain application services, no mediator library | Fewer moving parts. Each use case is a method you can read top to bottom. |
+| `CHECK (type = 'System' OR balance >= 0)` | A database-level backstop. Even a bug cannot store a negative customer balance. |
+| **Idempotency record in the same DB transaction** as the ledger write | Either the money movement and the key both exist or neither does. The key is the primary key, so two concurrent requests with one key cannot both commit. |
+| Failed requests are **not** remembered | Nothing was written, so a later retry with the same key can legitimately succeed. |
+| Connection pool capped below the server limit | PostgreSQL allows 100 connections by default. A bigger pool fails under load instead of queueing. The parallel-transfer test caught this. |
+| `IWalletDbContext` exposes `DbSet`s, not generic repositories | A DbContext already is a unit of work plus repositories. Infrastructure translates database errors into Application exceptions. |
+| Separate **worker process** | Background work scales and deploys independently of request handling, and a crash in one doesn't take down the other. |
+| Payout returns **202 Accepted** | The API never waits on, or fails because of, the outside bank. Clients poll the payout's `Location`. |
 | `Guid.CreateVersion7` ids | Time-ordered UUIDs keep B-tree index inserts sequential. |
-| RFC 9457 **ProblemDetails** with a stable `code` | Clients switch on `insufficient-funds`, `currency-mismatch`, `idempotency-key-reused`, `concurrency-conflict`, … instead of parsing messages. |
+| RFC 9457 **ProblemDetails** with a stable `code` | Clients switch on `insufficient-funds`, `idempotency-key-reused`, `rate-limited`, … instead of parsing messages. |
 
 ## API
 
-All money-moving requests require an `Idempotency-Key` header (any unique string, up to 100 chars).
+All money-moving requests require an `Idempotency-Key` header (any unique string, up to 100 chars)
+and count towards the rate limit.
 
 | Method | Path | Description |
 |---|---|---|
 | `POST` | `/api/accounts` | Open an account `{ "ownerName": "Asha", "currency": "INR" }` |
 | `GET` | `/api/accounts/{id}` | Account and current balance |
 | `GET` | `/api/accounts/{id}/transactions?page=1&pageSize=20` | Paged history, newest first |
+| `GET` | `/api/accounts/{id}/notifications` | Notifications built by the worker |
 | `POST` | `/api/accounts/{id}/deposits` | `{ "amount": 50000 }` |
 | `POST` | `/api/accounts/{id}/withdrawals` | `{ "amount": 10000 }` |
 | `POST` | `/api/transfers` | `{ "fromAccountId": "…", "toAccountId": "…", "amount": 2500 }` |
+| `POST` | `/api/accounts/{id}/payouts` | `{ "amount": 2500, "destination": "ACC-123" }` → `202` |
+| `GET` | `/api/payouts/{id}` | `Pending`, `Completed` or `Reversed` |
 
-Supported currencies: INR, USD, EUR, GBP. Status codes:
+Supported currencies: INR, USD, EUR, GBP. The demo bank rejects destinations starting with
+`REJECT`, and fails twice before accepting destinations starting with `FLAKY`.
 
-| Code | When |
+| Status | When |
 |---|---|
-| `201` | Success, or a replay of a previous success |
+| `201` / `202` | Success, or a replay of a previous success |
 | `400` | Validation failure or missing `Idempotency-Key` |
-| `404` | Unknown account |
+| `404` | Unknown account or payout |
 | `409` | Retries exhausted under contention; safe to retry with the same key |
 | `422` | Business rule violated, or a key reused for a different request |
+| `429` | Rate limit reached; see `Retry-After` |
 
 Swagger UI is at `/swagger` in Development. [`src/Wallet.Api/Wallet.Api.http`](src/Wallet.Api/Wallet.Api.http)
 has ready-made requests.
 
 ## Running it
 
-**Docker Compose** (API + PostgreSQL):
+**Docker Compose** (everything):
 
 ```bash
 docker compose up --build
-# API:     http://localhost:8080/swagger
-# Postgres: localhost:5433 (wallet / wallet)
+# API:          http://localhost:8080/swagger
+# RabbitMQ UI:  http://localhost:15672 (guest / guest)
+# Postgres:     localhost:5433 (wallet / wallet)
 ```
 
 **Without Docker:** you need a local PostgreSQL with a `wallet` database and a `wallet` / `wallet` login.
+Redis and RabbitMQ are optional for the API: without them, caching and rate limiting switch off.
 
 ```bash
-dotnet run --project src/Wallet.Api --launch-profile http   # http://localhost:5197/swagger
+dotnet run --project src/Wallet.Api --launch-profile http      # http://localhost:5197/swagger
+dotnet run --project src/Wallet.FakeBank --launch-profile http # http://localhost:5139
+dotnet run --project src/Wallet.Worker                         # payouts (+ outbox if RabbitMQ is up)
 ```
 
-Migrations are applied on startup in Development (`Database:MigrateOnStartup`). A production
-deploy would run them as a separate release step instead (`dotnet ef migrations bundle`).
+Migrations are applied by the API on startup in Development (`Database:MigrateOnStartup`). A production
+deploy would run them as a separate release step (`dotnet ef migrations bundle`).
 
 ## Tests
 
@@ -156,27 +241,34 @@ deploy would run them as a separate release step instead (`dotnet ef migrations 
 dotnet test
 ```
 
-- **Unit tests** (`tests/Wallet.UnitTests`) cover the domain rules: balancing, overdrafts, currency mismatch and invalid amounts.
+- **Unit tests** (`tests/Wallet.UnitTests`) cover the domain rules: balancing, overdrafts and the payout state machine.
 - **Integration tests** (`tests/Wallet.IntegrationTests`) host the real API with `WebApplicationFactory`
-  against a real PostgreSQL started by **Testcontainers**. Among them:
+  against PostgreSQL, RabbitMQ and Redis started by **Testcontainers**, plus the fake bank and a worker:
   - 50 parallel transfers out of one account must lose no updates.
-  - 120 random parallel transfers across 4 accounts must preserve the total, never go negative,
-    keep every cached balance equal to its ledger entries, and keep every transaction balanced.
+  - 120 random parallel transfers must preserve the total, never go negative, keep every cached
+    balance equal to its entries, and keep every transaction balanced.
   - 20 concurrent requests with the same idempotency key must move money exactly once.
+  - Events must flow outbox → RabbitMQ → notifications, and a duplicated message must be projected once.
+  - Payouts must complete, be refunded on rejection, survive bank outages, and **survive a killed worker process**.
+  - Redis must serve replays, and must rate-limit money-moving requests.
 
-Testcontainers needs Docker. To use an existing database instead, set
-`WALLET_TEST_CONNECTION_STRING` (for example `Host=localhost;Database=wallet_tests;Username=wallet;Password=wallet`).
+Testcontainers needs Docker. Without it, set `WALLET_TEST_CONNECTION_STRING` (for example
+`Host=localhost;Database=wallet_tests;Username=wallet;Password=wallet`). You can also set
+`WALLET_TEST_RABBITMQ` and `WALLET_TEST_REDIS`; tests needing a missing service are skipped.
 
-CI (GitHub Actions) builds and runs all tests, then runs a Docker Compose smoke test.
+CI (GitHub Actions) runs all tests. It then starts the full Compose stack and drives a deposit and a
+payout end to end, through the worker, the fake bank and RabbitMQ.
 
 ## Project layout
 
 ```
 src/
   Wallet.Domain/          entities and business rules, no dependencies
-  Wallet.Application/     use cases, idempotency + retry, persistence port
-  Wallet.Infrastructure/  EF Core DbContext, mappings, migrations
-  Wallet.Api/             controllers, error mapping, composition root
+  Wallet.Application/     use cases, idempotency + retry, outbox events, payout processor, ports
+  Wallet.Infrastructure/  EF Core, migrations, RabbitMQ, Redis, bank HTTP client
+  Wallet.Api/             controllers, error mapping, rate limiting, composition root
+  Wallet.Worker/          background host: outbox dispatcher, notifications consumer, payouts
+  Wallet.FakeBank/        stand-in for an outside bank's payout API
 tests/
   Wallet.UnitTests/
   Wallet.IntegrationTests/
@@ -187,7 +279,5 @@ Commit hook: `scripts/hooks/commit-msg` enforces the repo's commit-message polic
 
 ## Roadmap
 
-- **Stage 2, reliability:** transactional outbox → RabbitMQ → background worker; recovery of
-  interrupted multi-step operations; Redis idempotency cache and rate limiting.
 - **Stage 3, real time:** SignalR balance updates and a React + TypeScript dashboard.
 - **Stage 4, cloud:** JWT auth, Azure deployment, Serilog structured logging, health checks.

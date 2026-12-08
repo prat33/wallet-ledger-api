@@ -3,6 +3,8 @@ using Npgsql;
 using Wallet.Application.Abstractions;
 using Wallet.Application.Common;
 using Wallet.Application.Idempotency;
+using Wallet.Application.Messaging;
+using Wallet.Application.Notifications;
 using Wallet.Domain;
 
 namespace Wallet.Infrastructure.Persistence;
@@ -13,6 +15,10 @@ public sealed class WalletDbContext(DbContextOptions<WalletDbContext> options) :
     public DbSet<LedgerTransaction> Transactions => Set<LedgerTransaction>();
     public DbSet<LedgerEntry> Entries => Set<LedgerEntry>();
     public DbSet<IdempotencyRecord> IdempotencyRecords => Set<IdempotencyRecord>();
+    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+    public DbSet<Payout> Payouts => Set<Payout>();
+    public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<ProcessedMessage> ProcessedMessages => Set<ProcessedMessage>();
 
     public void ResetTracking() => ChangeTracker.Clear();
 
@@ -20,7 +26,7 @@ public sealed class WalletDbContext(DbContextOptions<WalletDbContext> options) :
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(WalletDbContext).Assembly);
 
     /// <summary>
-    /// Translates the two database errors the use cases care about into Application exceptions,
+    /// Translates the database errors the use cases care about into Application exceptions,
     /// so the Application layer never depends on EF or Npgsql error types.
     /// </summary>
     public override async Task<int> SaveChangesAsync(
@@ -32,8 +38,8 @@ public sealed class WalletDbContext(DbContextOptions<WalletDbContext> options) :
         }
         catch (DbUpdateConcurrencyException ex)
         {
-            // An UPDATE ... WHERE xmin = @expected matched no row: the account changed since we read it.
-            throw new ConcurrencyConflictException("The account was changed by another request.", ex);
+            // An UPDATE ... WHERE xmin = @expected matched no row: the row changed since we read it.
+            throw new ConcurrencyConflictException("The row was changed by another request.", ex);
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException
                                            {
@@ -51,6 +57,14 @@ public sealed class WalletDbContext(DbContextOptions<WalletDbContext> options) :
                                            })
         {
             throw new DuplicateIdempotencyKeyException(ex);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+                                           {
+                                               SqlState: PostgresErrorCodes.UniqueViolation,
+                                               TableName: "processed_messages",
+                                           })
+        {
+            throw new DuplicateMessageException(ex);
         }
     }
 }

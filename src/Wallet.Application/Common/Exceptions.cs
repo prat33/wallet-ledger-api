@@ -17,3 +17,7 @@ public sealed class DuplicateIdempotencyKeyException(Exception? inner = null)
 /// <summary>The idempotency key was already used for a different request.</summary>
 public sealed class IdempotencyKeyReusedException(string key)
     : Exception($"Idempotency key '{key}' was already used with a different request.");
+
+/// <summary>A message was handled concurrently by another copy of the same consumer.</summary>
+public sealed class DuplicateMessageException(Exception? inner = null)
+    : Exception("This message was already processed.", inner);

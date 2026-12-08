@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Mvc;
 using Wallet.Api.Contracts;
+using Wallet.Api.RateLimiting;
 using Wallet.Application.Idempotency;
 using Wallet.Application.Ledger;
 
@@ -13,11 +14,13 @@ public sealed class TransfersController(LedgerService ledger) : ControllerBase
 {
     /// <summary>Moves money between two customer accounts atomically.</summary>
     [HttpPost]
+    [MoneyMovement]
     [ProducesResponseType<TransactionDto>(StatusCodes.Status201Created)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status404NotFound)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status422UnprocessableEntity)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<TransactionDto>> Create(
         TransferRequest request,
         [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxKeyLength)] string idempotencyKey,

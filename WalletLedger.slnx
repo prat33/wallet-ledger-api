@@ -3,7 +3,9 @@
     <Project Path="src/Wallet.Api/Wallet.Api.csproj" />
     <Project Path="src/Wallet.Application/Wallet.Application.csproj" />
     <Project Path="src/Wallet.Domain/Wallet.Domain.csproj" />
+    <Project Path="src/Wallet.FakeBank/Wallet.FakeBank.csproj" />
     <Project Path="src/Wallet.Infrastructure/Wallet.Infrastructure.csproj" />
+    <Project Path="src/Wallet.Worker/Wallet.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Wallet.IntegrationTests/Wallet.IntegrationTests.csproj" />
