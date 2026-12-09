@@ -3,10 +3,14 @@ using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Wallet.Application.Abstractions;
+using Wallet.Application.Auth;
 using Wallet.Application.Payouts;
+using Wallet.Infrastructure.Auth;
 using Wallet.Infrastructure.Caching;
+using Wallet.Infrastructure.Health;
 using Wallet.Infrastructure.Messaging;
 using Wallet.Infrastructure.Payouts;
 using Wallet.Infrastructure.Persistence;
@@ -51,6 +55,14 @@ public static class DependencyInjection
         services.AddSingleton<RabbitMqConnection>();
         services.AddSingleton<RabbitMqSubscriber>();
         services.AddScoped<OutboxDispatcher>();
+
+        services.AddSingleton<IPasswordHashing, PasswordHashing>();
+
+        // Readiness: PostgreSQL is required; Redis and RabbitMQ only degrade the service (see the checks).
+        services.AddHealthChecks()
+            .AddDbContextCheck<WalletDbContext>("postgres", HealthStatus.Unhealthy, [HealthTags.Ready])
+            .AddCheck<RedisHealthCheck>("redis", HealthStatus.Degraded, [HealthTags.Ready])
+            .AddCheck<RabbitMqHealthCheck>("rabbitmq", HealthStatus.Degraded, [HealthTags.Ready]);
 
         return services;
     }

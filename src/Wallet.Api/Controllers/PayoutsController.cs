@@ -26,7 +26,7 @@ public sealed class PayoutsController(PayoutService payouts) : ControllerBase
     public async Task<ActionResult<PayoutDto>> Create(
         Guid accountId,
         PayoutRequest request,
-        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxKeyLength)] string idempotencyKey,
+        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxClientKeyLength)] string idempotencyKey,
         CancellationToken cancellationToken)
     {
         var payout = await payouts.RequestAsync(accountId, request.Amount, request.Destination, idempotencyKey,

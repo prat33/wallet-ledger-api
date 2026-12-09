@@ -2,17 +2,44 @@
 @accountA = paste-an-account-id-here
 @accountB = paste-another-account-id-here
 
+### Sign up (or use the login request below). Every other request needs the token it returns.
+# @name register
+POST {{host}}/api/auth/register
+Content-Type: application/json
+
+{ "email": "asha@example.test", "displayName": "Asha", "password": "change-me-please" }
+
+### Sign in
+# @name login
+POST {{host}}/api/auth/login
+Content-Type: application/json
+
+{ "email": "asha@example.test", "password": "change-me-please" }
+
+@token = {{login.response.body.$.accessToken}}
+
+### Who am I
+GET {{host}}/api/auth/me
+Authorization: Bearer {{token}}
+
+### My accounts
+GET {{host}}/api/accounts
+Authorization: Bearer {{token}}
+
 ### Open an account
 POST {{host}}/api/accounts
+Authorization: Bearer {{token}}
 Content-Type: application/json
 
 { "ownerName": "Asha", "currency": "INR" }
 
 ### Get account and balance
 GET {{host}}/api/accounts/{{accountA}}
+Authorization: Bearer {{token}}
 
 ### Deposit 500.00 INR (amounts are minor units). Send it twice: the second call is a replay.
 POST {{host}}/api/accounts/{{accountA}}/deposits
+Authorization: Bearer {{token}}
 Content-Type: application/json
 Idempotency-Key: demo-deposit-1
 
@@ -20,6 +47,7 @@ Idempotency-Key: demo-deposit-1
 
 ### Withdraw 100.00 INR
 POST {{host}}/api/accounts/{{accountA}}/withdrawals
+Authorization: Bearer {{token}}
 Content-Type: application/json
 Idempotency-Key: demo-withdraw-1
 
@@ -27,6 +55,7 @@ Idempotency-Key: demo-withdraw-1
 
 ### Transfer 50.00 INR from A to B
 POST {{host}}/api/transfers
+Authorization: Bearer {{token}}
 Content-Type: application/json
 Idempotency-Key: demo-transfer-1
 
@@ -34,9 +63,11 @@ Idempotency-Key: demo-transfer-1
 
 ### History, newest first
 GET {{host}}/api/accounts/{{accountA}}/transactions?page=1&pageSize=20
+Authorization: Bearer {{token}}
 
 ### Pay out 25.00 INR to an outside bank (202 Accepted; the worker finishes it)
 POST {{host}}/api/accounts/{{accountA}}/payouts
+Authorization: Bearer {{token}}
 Content-Type: application/json
 Idempotency-Key: demo-payout-1
 
@@ -44,6 +75,11 @@ Idempotency-Key: demo-payout-1
 
 ### Payout status: Pending, Completed or Reversed
 GET {{host}}/api/payouts/paste-the-payout-id-here
+Authorization: Bearer {{token}}
 
 ### Notifications, built by the worker from RabbitMQ events
 GET {{host}}/api/accounts/{{accountA}}/notifications
+Authorization: Bearer {{token}}
+
+### Health (no token needed)
+GET {{host}}/health/ready

@@ -484,3 +484,4 @@ $RECYCLE.BIN/
 # Dashboard build output (built by `npm run build` in dashboard/, or by the Dockerfile)
 src/Wallet.Api/wwwroot/
 dashboard/dist/
+dashboard/*.tsbuildinfo

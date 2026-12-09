@@ -1,6 +1,7 @@
 import { HubConnection, HubConnectionBuilder, HubConnectionState, LogLevel } from '@microsoft/signalr'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, type AccountUpdate } from './api'
+import { accessToken } from './session'
 
 export type HubStatus = 'connecting' | 'live' | 'reconnecting' | 'offline'
 
@@ -47,7 +48,8 @@ export function useWalletHub(
     let disposed = false
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     const connection = new HubConnectionBuilder()
-      .withUrl('/hubs/wallet')
+      // Read on every (re)connect, so a fresh token is used after signing in again.
+      .withUrl('/hubs/wallet', { accessTokenFactory: () => accessToken() ?? '' })
       .withAutomaticReconnect()
       .configureLogging(LogLevel.Warning)
       .build()

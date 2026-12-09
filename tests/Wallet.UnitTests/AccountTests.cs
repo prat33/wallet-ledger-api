@@ -10,7 +10,7 @@ public class AccountTests
     [Fact]
     public void New_customer_account_starts_at_zero()
     {
-        var account = Account.OpenCustomer("  Asha  ", "INR", Now);
+        var account = Account.OpenCustomer(Guid.NewGuid(), "  Asha  ", "INR", Now);
 
         Assert.Equal(0, account.Balance);
         Assert.Equal("Asha", account.OwnerName);
@@ -23,7 +23,7 @@ public class AccountTests
     [InlineData("   ")]
     public void Owner_name_is_required(string ownerName)
     {
-        var ex = Assert.Throws<DomainException>(() => Account.OpenCustomer(ownerName, "INR", Now));
+        var ex = Assert.Throws<DomainException>(() => Account.OpenCustomer(Guid.NewGuid(), ownerName, "INR", Now));
 
         Assert.Equal("invalid-owner", ex.Code);
     }
@@ -31,7 +31,7 @@ public class AccountTests
     [Fact]
     public void Unsupported_currency_is_rejected()
     {
-        var ex = Assert.Throws<DomainException>(() => Account.OpenCustomer("Asha", "JPY", Now));
+        var ex = Assert.Throws<DomainException>(() => Account.OpenCustomer(Guid.NewGuid(), "Asha", "JPY", Now));
 
         Assert.Equal("unsupported-currency", ex.Code);
     }

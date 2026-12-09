@@ -6,7 +6,7 @@ public class LedgerTransactionTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
 
-    private static Account Customer(string currency = "INR") => Account.OpenCustomer("Asha", currency, Now);
+    private static Account Customer(string currency = "INR") => Account.OpenCustomer(Guid.NewGuid(), "Asha", currency, Now);
 
     private static Account Funded(long balance, string currency = "INR")
     {

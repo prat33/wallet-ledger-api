@@ -1,3 +1,5 @@
+import { accessToken, type Session, type User } from './session'
+
 export type TransactionType =
   | 'Deposit'
   | 'Withdrawal'
@@ -83,10 +85,19 @@ export class ApiError extends Error {
   }
 }
 
+let onUnauthorized: () => void = () => undefined
+
+/** Called when the API rejects the token (expired or revoked), so the app can return to sign-in. */
+export function setUnauthorizedHandler(handler: () => void) {
+  onUnauthorized = handler
+}
+
 async function request<T>(method: string, path: string, body?: unknown, idempotencyKey?: string): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey
+  const token = accessToken()
+  if (token) headers.Authorization = `Bearer ${token}`
 
   let response: Response
   try {
@@ -94,6 +105,8 @@ async function request<T>(method: string, path: string, body?: unknown, idempote
   } catch {
     throw new ApiError(0, undefined, 'Could not reach the API. Check your connection and try again.')
   }
+
+  if (response.status === 401 && !path.startsWith('/api/auth/')) onUnauthorized()
 
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}))
@@ -105,6 +118,11 @@ async function request<T>(method: string, path: string, body?: unknown, idempote
 }
 
 export const api = {
+  register: (email: string, displayName: string, password: string) =>
+    request<Session>('POST', '/api/auth/register', { email, displayName, password }),
+  login: (email: string, password: string) => request<Session>('POST', '/api/auth/login', { email, password }),
+  me: () => request<User>('GET', '/api/auth/me'),
+  listAccounts: () => request<Account[]>('GET', '/api/accounts'),
   openAccount: (ownerName: string, currency: string) =>
     request<Account>('POST', '/api/accounts', { ownerName, currency }),
   getAccount: (id: string) => request<Account>('GET', `/api/accounts/${id}`),

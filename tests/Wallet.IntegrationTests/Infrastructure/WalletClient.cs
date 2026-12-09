@@ -1,18 +1,39 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Wallet.Application.Accounts;
+using Wallet.Application.Auth;
 using Wallet.Application.Ledger;
 using Wallet.Application.Notifications;
 using Wallet.Application.Payouts;
 
 namespace Wallet.IntegrationTests.Infrastructure;
 
-/// <summary>Thin typed wrapper over HttpClient so tests read as API calls.</summary>
-public sealed class WalletClient(HttpClient http)
+/// <summary>
+/// Thin typed wrapper over HttpClient so tests read as API calls. Each client signs up its own
+/// user on first use, so tests are isolated from each other's accounts.
+/// </summary>
+public sealed class WalletClient(HttpClient http, TestUserHandler? user = null)
 {
+    public static WalletClient Create(WebApplicationFactory<Program> app)
+    {
+        var user = new TestUserHandler();
+        return new WalletClient(app.CreateDefaultClient(user), user);
+    }
+
+    /// <summary>The signed-in user's access token (signs up first if needed).</summary>
+    public async Task<string> GetTokenAsync()
+    {
+        await GetMeAsync();
+        return user?.Token ?? throw new InvalidOperationException("This client is anonymous.");
+    }
+
+    public async Task<UserDto> GetMeAsync() => (await http.GetFromJsonAsync<UserDto>("/api/auth/me", Json))!;
+
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() },
@@ -85,5 +106,47 @@ public sealed class WalletClient(HttpClient http)
         if (key is not null)
             request.Headers.Add("Idempotency-Key", key);
         return http.SendAsync(request);
+    }
+}
+
+/// <summary>Signs up a fresh user before the first request and adds its bearer token to every request.</summary>
+public sealed class TestUserHandler : DelegatingHandler
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+
+    public string? Token { get; private set; }
+    public string Email { get; } = $"user-{Guid.NewGuid():N}@example.test";
+    public const string Password = "correct horse battery";
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        if (Token is null)
+            await SignUpAsync(request.RequestUri!, cancellationToken);
+
+        request.Headers.Authorization ??= new AuthenticationHeaderValue("Bearer", Token);
+        return await base.SendAsync(request, cancellationToken);
+    }
+
+    private async Task SignUpAsync(Uri anyApiUri, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (Token is not null)
+                return;
+
+            using var register = new HttpRequestMessage(HttpMethod.Post, new Uri(anyApiUri, "/api/auth/register"))
+            {
+                Content = JsonContent.Create(new { email = Email, displayName = "Test user", password = Password }),
+            };
+            using var response = await base.SendAsync(register, cancellationToken);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
+            Token = body.GetProperty("accessToken").GetString();
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 }

@@ -9,12 +9,9 @@ interface Props {
   onAdd: (account: Account) => Promise<void>
 }
 
-const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-
 export function AccountList({ accounts, selectedId, onSelect, onAdd }: Props) {
   const [owner, setOwner] = useState('')
   const [currency, setCurrency] = useState<string>('INR')
-  const [existingId, setExistingId] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -25,7 +22,7 @@ export function AccountList({ accounts, selectedId, onSelect, onAdd }: Props) {
       await onAdd(await action())
       return true
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 404 ? 'No account with that id.' : (e as Error).message)
+      setError(e instanceof ApiError || e instanceof Error ? e.message : String(e))
       return false
     } finally {
       setBusy(false)
@@ -37,14 +34,6 @@ export function AccountList({ accounts, selectedId, onSelect, onAdd }: Props) {
     if (await attempt(() => api.openAccount(owner.trim(), currency))) setOwner('')
   }
 
-  async function addExisting(e: FormEvent) {
-    e.preventDefault()
-    if (!GUID.test(existingId.trim())) {
-      setError('That is not an account id.')
-      return
-    }
-    if (await attempt(() => api.getAccount(existingId.trim()))) setExistingId('')
-  }
 
   return (
     <aside className="sidebar" aria-label="Accounts">
@@ -84,21 +73,6 @@ export function AccountList({ accounts, selectedId, onSelect, onAdd }: Props) {
         </button>
       </form>
 
-      <form className="stack" onSubmit={addExisting}>
-        <h3 className="form-title">Add an existing account</h3>
-        <label>
-          Account id
-          <input
-            value={existingId}
-            onChange={(e) => setExistingId(e.target.value)}
-            placeholder="0193…"
-            spellCheck={false}
-          />
-        </label>
-        <button className="button secondary" disabled={busy || !existingId.trim()}>
-          Add
-        </button>
-      </form>
 
       {error && (
         <p className="error" role="alert">

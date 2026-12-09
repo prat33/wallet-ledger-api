@@ -14,7 +14,7 @@ namespace Wallet.IntegrationTests;
 [Collection(ApiCollection.Name)]
 public class RealtimeTests(WalletApiFactory factory)
 {
-    private readonly WalletClient _api = new(factory.CreateClient());
+    private readonly WalletClient _api = WalletClient.Create(factory);
 
     [Fact]
     public async Task Watching_an_unknown_account_is_refused()
@@ -71,6 +71,7 @@ public class RealtimeTests(WalletApiFactory factory)
                 // The in-memory test server supports long polling; browsers use WebSockets.
                 o.Transports = HttpTransportType.LongPolling;
                 o.HttpMessageHandlerFactory = _ => factory.Server.CreateHandler();
+                o.AccessTokenProvider = async () => await _api.GetTokenAsync();
             })
             .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
             .Build();

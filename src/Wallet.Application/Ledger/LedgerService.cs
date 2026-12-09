@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Wallet.Application.Abstractions;
+using Wallet.Application.Auth;
 using Wallet.Application.Common;
 using Wallet.Application.Idempotency;
 using Wallet.Domain;
@@ -18,7 +19,7 @@ public sealed record TransactionDto(
 
 /// <summary>The money-moving use cases. Every one runs through <see cref="IdempotentExecutor"/>.</summary>
 public sealed class LedgerService(
-    IWalletDbContext db, IdempotentExecutor executor, LedgerWriter writer, TimeProvider clock)
+    IWalletDbContext db, IdempotentExecutor executor, LedgerWriter writer, ICurrentUser currentUser, TimeProvider clock)
 {
     public Task<TransactionDto> DepositAsync(
         Guid accountId, long amount, string idempotencyKey, CancellationToken cancellationToken) =>
@@ -27,7 +28,7 @@ public sealed class LedgerService(
             IdempotentExecutor.Fingerprint("deposit", accountId, amount),
             async () =>
             {
-                var account = await LoadCustomerAsync(accountId, cancellationToken);
+                var account = await LoadOwnedAsync(accountId, cancellationToken);
                 return Record(LedgerTransaction.Deposit(account, amount, clock.GetUtcNow()), account);
             },
             cancellationToken);
@@ -39,7 +40,7 @@ public sealed class LedgerService(
             IdempotentExecutor.Fingerprint("withdraw", accountId, amount),
             async () =>
             {
-                var account = await LoadCustomerAsync(accountId, cancellationToken);
+                var account = await LoadOwnedAsync(accountId, cancellationToken);
                 return Record(LedgerTransaction.Withdraw(account, amount, clock.GetUtcNow()), account);
             },
             cancellationToken);
@@ -55,7 +56,8 @@ public sealed class LedgerService(
                     .Where(a => (a.Id == fromAccountId || a.Id == toAccountId) && a.Type == AccountType.Customer)
                     .ToListAsync(cancellationToken);
 
-                var from = accounts.SingleOrDefault(a => a.Id == fromAccountId)
+                // Money can be sent to anyone's account, but only from one of your own.
+                var from = accounts.SingleOrDefault(a => a.Id == fromAccountId && a.IsOwnedBy(currentUser.RequireUserId()))
                            ?? throw new NotFoundException("Account", fromAccountId);
                 var to = accounts.SingleOrDefault(a => a.Id == toAccountId)
                          ?? throw new NotFoundException("Account", toAccountId);
@@ -71,7 +73,12 @@ public sealed class LedgerService(
     }
 
     // Tracked (no AsNoTracking): EF must see the balance change and send the version check with the update.
-    private async Task<Account> LoadCustomerAsync(Guid id, CancellationToken cancellationToken) =>
-        await db.Accounts.SingleOrDefaultAsync(a => a.Id == id && a.Type == AccountType.Customer, cancellationToken)
-        ?? throw new NotFoundException("Account", id);
+    // Someone else's account answers 404, like a missing one.
+    private async Task<Account> LoadOwnedAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var userId = currentUser.RequireUserId();
+        return await db.Accounts.SingleOrDefaultAsync(
+                   a => a.Id == id && a.Type == AccountType.Customer && a.OwnerId == userId, cancellationToken)
+               ?? throw new NotFoundException("Account", id);
+    }
 }

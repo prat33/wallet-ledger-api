@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Diagnostics;
 using Microsoft.AspNetCore.Mvc;
+using Wallet.Application.Auth;
 using Wallet.Application.Common;
 using Wallet.Domain;
 
@@ -23,6 +24,8 @@ public sealed class ApiExceptionHandler(IProblemDetailsService problemDetails) :
                 "Idempotency key reused"),
             ConcurrencyConflictException or DuplicateIdempotencyKeyException => (StatusCodes.Status409Conflict,
                 "concurrency-conflict", "Concurrent update, retry the request"),
+            EmailAlreadyRegisteredException => (StatusCodes.Status409Conflict, "email-taken", "Email already registered"),
+            InvalidCredentialsException => (StatusCodes.Status401Unauthorized, "invalid-credentials", "Sign-in failed"),
             _ => null,
         };
 

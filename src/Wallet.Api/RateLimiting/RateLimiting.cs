@@ -5,19 +5,28 @@ using Wallet.Application.Abstractions;
 
 namespace Wallet.Api.RateLimiting;
 
-/// <summary>Marks an endpoint that moves money; those share one rate limit per client.</summary>
-[AttributeUsage(AttributeTargets.Method)]
-public sealed class MoneyMovementAttribute : Attribute;
+/// <summary>Puts an endpoint under the distributed rate limit. Endpoints with the same policy share one budget.</summary>
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
+public abstract class RateLimitedAttribute(string policy) : Attribute
+{
+    public string Policy { get; } = policy;
+}
+
+/// <summary>Marks an endpoint that moves money; those share one rate limit per user.</summary>
+public sealed class MoneyMovementAttribute() : RateLimitedAttribute("money");
+
+/// <summary>Sign-up and sign-in share a separate budget per IP address, which slows password guessing.</summary>
+public sealed class AuthAttemptAttribute() : RateLimitedAttribute("auth");
 
 /// <summary>
-/// Applies the distributed (Redis) rate limit to endpoints marked <see cref="MoneyMovementAttribute"/>.
+/// Applies the distributed (Redis) rate limit to endpoints marked with a <see cref="RateLimitedAttribute"/>.
 /// Clients are identified by user id once authenticated, otherwise by IP address.
 /// </summary>
-public sealed class MoneyMovementRateLimitMiddleware(RequestDelegate next)
+public sealed class RateLimitMiddleware(RequestDelegate next)
 {
     public async Task InvokeAsync(HttpContext context, IRateLimiter limiter, IProblemDetailsService problemDetails)
     {
-        if (context.GetEndpoint()?.Metadata.GetMetadata<MoneyMovementAttribute>() is null)
+        if (context.GetEndpoint()?.Metadata.GetMetadata<RateLimitedAttribute>() is not { } limited)
         {
             await next(context);
             return;
@@ -25,8 +34,8 @@ public sealed class MoneyMovementRateLimitMiddleware(RequestDelegate next)
 
         var userId = context.User.FindFirstValue(ClaimTypes.NameIdentifier);
         var partition = userId is not null
-            ? $"user:{userId}"
-            : $"ip:{context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+            ? $"{limited.Policy}:user:{userId}"
+            : $"{limited.Policy}:ip:{context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
 
         var decision = await limiter.AcquireAsync(partition, context.RequestAborted);
         context.Response.Headers["X-RateLimit-Limit"] = decision.Limit.ToString(CultureInfo.InvariantCulture);
@@ -48,7 +57,7 @@ public sealed class MoneyMovementRateLimitMiddleware(RequestDelegate next)
             {
                 Status = StatusCodes.Status429TooManyRequests,
                 Title = "Too many requests",
-                Detail = $"Limit of {decision.Limit} money-moving requests per window reached. Retry after {retryAfterSeconds}s.",
+                Detail = $"Limit of {decision.Limit} requests per window reached. Retry after {retryAfterSeconds}s.",
                 Extensions = { ["code"] = "rate-limited" },
             },
         });

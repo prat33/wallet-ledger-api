@@ -7,7 +7,7 @@ namespace Wallet.IntegrationTests;
 [Collection(ApiCollection.Name)]
 public class IdempotencyTests(WalletApiFactory factory)
 {
-    private readonly WalletClient _api = new(factory.CreateClient());
+    private readonly WalletClient _api = WalletClient.Create(factory);
 
     [Fact]
     public async Task Retrying_with_the_same_key_replays_the_result_without_moving_money_again()

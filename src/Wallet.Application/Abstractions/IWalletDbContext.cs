@@ -15,6 +15,7 @@ namespace Wallet.Application.Abstractions;
 /// </summary>
 public interface IWalletDbContext
 {
+    DbSet<User> Users { get; }
     DbSet<Account> Accounts { get; }
     DbSet<LedgerTransaction> Transactions { get; }
     DbSet<LedgerEntry> Entries { get; }

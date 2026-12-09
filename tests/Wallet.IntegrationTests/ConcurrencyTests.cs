@@ -11,7 +11,7 @@ namespace Wallet.IntegrationTests;
 [Collection(ApiCollection.Name)]
 public class ConcurrencyTests(WalletApiFactory factory)
 {
-    private readonly WalletClient _api = new(factory.CreateClient());
+    private readonly WalletClient _api = WalletClient.Create(factory);
 
     [Fact]
     public async Task Parallel_transfers_from_one_account_lose_no_updates()

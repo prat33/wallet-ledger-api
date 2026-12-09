@@ -56,6 +56,8 @@ services:
       <<: *wallet-env
       ASPNETCORE_ENVIRONMENT: Development
       Database__MigrateOnStartup: "true"
+      # Local-only key. Real deployments pass a secret (see docs/deploy-azure.md).
+      Jwt__SigningKey: "compose-local-only-signing-key-0123456789abcdef"
     ports:
       - "8080:8080"
     depends_on:

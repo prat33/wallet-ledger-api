@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Wallet.Application.Abstractions;
+using Wallet.Application.Auth;
 using Wallet.Application.Common;
 using Wallet.Application.Messaging;
 
@@ -14,15 +15,22 @@ namespace Wallet.Application.Idempotency;
 /// optimistic concurrency conflict shows that another request changed the same account first.
 /// </summary>
 public sealed class IdempotentExecutor(
-    IWalletDbContext db, IIdempotencyCache cache, TimeProvider clock, IOptions<LedgerOptions> options)
+    IWalletDbContext db,
+    IIdempotencyCache cache,
+    ICurrentUser currentUser,
+    TimeProvider clock,
+    IOptions<LedgerOptions> options)
 {
     public async Task<T> ExecuteAsync<T>(
-        string key, string fingerprint, Func<Task<T>> operation, CancellationToken cancellationToken)
+        string clientKey, string fingerprint, Func<Task<T>> operation, CancellationToken cancellationToken)
     {
+        // Keys are per user: two users who happen to pick the same key never see each other's results.
+        var key = currentUser.UserId is { } userId ? $"{userId:N}:{clientKey}" : clientKey;
+
         // Fast path: a retry of a request we've already answered is served from Redis
         // without touching PostgreSQL.
         if (await cache.GetAsync(key, cancellationToken) is { } cached)
-            return Replay<T>(cached, key, fingerprint);
+            return Replay<T>(cached, clientKey, fingerprint);
 
         var maxAttempts = options.Value.MaxConcurrencyAttempts;
 
@@ -37,7 +45,7 @@ public sealed class IdempotentExecutor(
             {
                 var stored = new CachedResponse(existing.Fingerprint, existing.ResponseJson);
                 await cache.SetAsync(key, stored, cancellationToken);
-                return Replay<T>(stored, key, fingerprint);
+                return Replay<T>(stored, clientKey, fingerprint);
             }
 
             // Domain errors (insufficient funds, unknown account) escape from here unrecorded.

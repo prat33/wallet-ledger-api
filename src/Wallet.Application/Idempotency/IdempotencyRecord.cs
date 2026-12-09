@@ -7,7 +7,11 @@ namespace Wallet.Application.Idempotency;
 /// </summary>
 public sealed class IdempotencyRecord
 {
-    public const int MaxKeyLength = 100;
+    /// <summary>Longest key a client may send.</summary>
+    public const int MaxClientKeyLength = 100;
+
+    /// <summary>Stored keys are scoped to a user ("{userId:N}:{client key}"), so two users can't collide.</summary>
+    public const int MaxKeyLength = MaxClientKeyLength + 33;
 
     private IdempotencyRecord()
     {

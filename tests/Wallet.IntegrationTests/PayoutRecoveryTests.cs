@@ -14,7 +14,7 @@ namespace Wallet.IntegrationTests;
 [Collection(ApiCollection.Name)]
 public class PayoutRecoveryTests(WalletApiFactory factory)
 {
-    private readonly WalletClient _api = new(factory.CreateClient());
+    private readonly WalletClient _api = WalletClient.Create(factory);
 
     [Fact]
     public async Task Requesting_a_payout_reserves_the_funds_immediately()

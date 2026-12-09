@@ -9,7 +9,7 @@ public class PayoutTests
 
     private static Account Funded(long balance)
     {
-        var account = Account.OpenCustomer("Asha", "INR", Now);
+        var account = Account.OpenCustomer(Guid.NewGuid(), "Asha", "INR", Now);
         LedgerTransaction.Deposit(account, balance, Now);
         return account;
     }
@@ -81,7 +81,7 @@ public class PayoutTests
     {
         var (payout, _) = Payout.Request(Funded(10_000), 4_000, "ACC-1", Now);
 
-        Assert.Throws<InvalidOperationException>(() => payout.Reverse(Account.OpenCustomer("Ravi", "INR", Now), "closed", Now));
+        Assert.Throws<InvalidOperationException>(() => payout.Reverse(Account.OpenCustomer(Guid.NewGuid(), "Ravi", "INR", Now), "closed", Now));
     }
 
     [Fact]

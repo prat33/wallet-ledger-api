@@ -9,7 +9,6 @@ interface Props {
   otherAccounts: Account[]
   /** Reload these accounts after an action (pushes also arrive, but only while live). */
   onChanged: (accountIds: string[]) => void
-  onForget: () => void
 }
 
 const tabs: { id: MoneyAction; label: string }[] = [
@@ -21,7 +20,7 @@ const tabs: { id: MoneyAction; label: string }[] = [
 
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-export function AccountPanel({ state, otherAccounts, onChanged, onForget }: Props) {
+export function AccountPanel({ state, otherAccounts, onChanged }: Props) {
   const { account, feed } = state
   const [tab, setTab] = useState<MoneyAction>('deposit')
   const [payouts, setPayouts] = useState<Payout[]>([])
@@ -143,9 +142,6 @@ export function AccountPanel({ state, otherAccounts, onChanged, onForget }: Prop
         )}
       </div>
 
-      <button className="link muted small forget" onClick={onForget}>
-        Remove from this dashboard
-      </button>
     </section>
   )
 }

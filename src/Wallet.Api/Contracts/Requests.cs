@@ -31,3 +31,15 @@ public sealed record TransferRequest(
 public sealed record PayoutRequest(
     [Range(1, long.MaxValue, ErrorMessage = "Amount must be a positive number of minor units.")] long Amount,
     [Required, StringLength(Payout.MaxDestinationLength, MinimumLength = 1)] string Destination);
+
+/// <summary>Signs up a new user.</summary>
+/// <param name="Email">Used to sign in. Case doesn't matter.</param>
+/// <param name="DisplayName">Shown in the dashboard.</param>
+/// <param name="Password">At least 8 characters.</param>
+public sealed record RegisterRequest(
+    [Required, StringLength(User.MaxEmailLength)] string Email,
+    [Required, StringLength(User.MaxDisplayNameLength, MinimumLength = 1)] string DisplayName,
+    [Required, StringLength(128, MinimumLength = User.MinPasswordLength)] string Password);
+
+/// <summary>Signs in.</summary>
+public sealed record LoginRequest([Required] string Email, [Required] string Password);

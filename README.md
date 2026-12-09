@@ -15,6 +15,8 @@ stay correct when requests are retried, arrive at the same time, or when a proce
 - **Crash recovery:** a payout interrupted at any step (even by `kill -9`) is finished by another worker,
   with the money sent exactly once.
 - **Live updates:** balances and activity change on screen the moment a transaction commits, pushed over SignalR.
+- **Secure by default:** every endpoint needs a JWT, and users only ever see their own accounts.
+- **Ready for the cloud:** structured logs, health probes, and Bicep plus a deploy workflow for Azure Container Apps.
 
 ## Architecture
 
@@ -175,6 +177,38 @@ activity as they change.
   (network error, 5xx, 409, 429). Pressing *Retry* re-sends the same request, so a click during a network
   blip can't move money twice. Editing the form drops the key, because it's a different request now.
 
+### Security
+
+- **JWT bearer tokens.** `POST /api/auth/register` and `/api/auth/login` return a short-lived (1 hour)
+  token signed with HMAC-SHA256. The signing key comes from configuration: a Container Apps secret
+  in Azure, never source control.
+- **Secure by default.** A fallback authorization policy requires a signed-in user on every endpoint.
+  Only sign-up, sign-in, health checks and the dashboard's static files opt out.
+- **Ownership.** Accounts belong to the user who opened them. Someone else's account answers
+  **404, not 403**, so ids can't be probed to discover which accounts exist. You can transfer *to* any
+  account (that's how payments work), but only *from* your own.
+- **Idempotency keys are per user.** They are stored as `{userId}:{key}`, so two users who pick the
+  same key never collide or see each other's responses.
+- **Passwords** are hashed with ASP.NET Core Identity's PBKDF2 hasher (salted, many iterations,
+  versioned so the settings can be raised later). A sign-in with an unknown email still runs a hash
+  check, so response time doesn't reveal which emails are registered, and both failures return the
+  same message.
+- **Brute-force protection.** Sign-up and sign-in have their own Redis rate limit per IP address.
+- **SignalR** checks the token too, sent as `access_token` in the query string because browsers can't
+  set headers on WebSockets. `Watch` refuses accounts the caller doesn't own.
+
+### Logging and health
+
+- **Serilog** in the API and the worker. Locally it writes readable console lines. Everywhere else it
+  writes one JSON object per event on stdout, which Container Apps ships to Log Analytics, so
+  properties like `PayoutId` or `UserId` stay queryable. Each request gets one summary line with
+  status, duration and user id.
+- **`/health/live`** only says the process is serving. It has no dependency checks, so a database blip
+  doesn't get every replica restarted.
+- **`/health/ready`** checks PostgreSQL (required) plus Redis and RabbitMQ. Those two only make the
+  instance *Degraded*, because the API keeps working without them: rate limiting fails open, and the
+  outbox holds events until RabbitMQ is back.
+
 ### Redis
 
 - **Idempotency cache:** replays are answered from Redis without touching PostgreSQL. The database row
@@ -200,16 +234,23 @@ activity as they change.
 | Separate **worker process** | Background work scales and deploys independently of request handling, and a crash in one doesn't take down the other. |
 | Payout returns **202 Accepted** | The API never waits on, or fails because of, the outside bank. Clients poll the payout's `Location`. |
 | `Guid.CreateVersion7` ids | Time-ordered UUIDs keep B-tree index inserts sequential. |
+| Migrations as a **release step**, not on app start, in Azure | Replicas never race to migrate, and new code only starts once its schema exists. Compose and local runs still migrate on start for convenience. |
+| No refresh tokens | One-hour access tokens keep the auth flow small and explainable. Refresh tokens with rotation would be the next step. |
 | RFC 9457 **ProblemDetails** with a stable `code` | Clients switch on `insufficient-funds`, `idempotency-key-reused`, `rate-limited`, … instead of parsing messages. |
 
 ## API
 
-All money-moving requests require an `Idempotency-Key` header (any unique string, up to 100 chars)
-and count towards the rate limit.
+Every endpoint except sign-up, sign-in and health needs `Authorization: Bearer <token>`.
+All money-moving requests also need an `Idempotency-Key` header (any unique string, up to 100
+chars) and count towards the rate limit.
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/api/accounts` | Open an account `{ "ownerName": "Asha", "currency": "INR" }` |
+| `POST` | `/api/auth/register` | `{ "email", "displayName", "password" }` → `201` with `accessToken` |
+| `POST` | `/api/auth/login` | `{ "email", "password" }` → `accessToken` |
+| `GET` | `/api/auth/me` | The signed-in user |
+| `GET` | `/api/accounts` | Your accounts |
+| `POST` | `/api/accounts` | Open an account `{ "ownerName": "Everyday", "currency": "INR" }` |
 | `GET` | `/api/accounts/{id}` | Account and current balance |
 | `GET` | `/api/accounts/{id}/transactions?page=1&pageSize=20` | Paged history, newest first |
 | `GET` | `/api/accounts/{id}/notifications` | Notifications built by the worker |
@@ -219,6 +260,7 @@ and count towards the rate limit.
 | `POST` | `/api/accounts/{id}/payouts` | `{ "amount": 2500, "destination": "ACC-123" }` → `202` |
 | `GET` | `/api/payouts/{id}` | `Pending`, `Completed` or `Reversed` |
 | WS | `/hubs/wallet` | SignalR hub: call `Watch(accountId)`, receive `AccountUpdated` |
+| `GET` | `/health/live`, `/health/ready` | Liveness and readiness (public) |
 
 Supported currencies: INR, USD, EUR, GBP. The demo bank rejects destinations starting with
 `REJECT`, and fails twice before accepting destinations starting with `FLAKY`.
@@ -227,13 +269,15 @@ Supported currencies: INR, USD, EUR, GBP. The demo bank rejects destinations sta
 |---|---|
 | `201` / `202` | Success, or a replay of a previous success |
 | `400` | Validation failure or missing `Idempotency-Key` |
-| `404` | Unknown account or payout |
-| `409` | Retries exhausted under contention; safe to retry with the same key |
+| `401` | Missing, invalid or expired token, or a failed sign-in |
+| `404` | Unknown account or payout, or one that belongs to someone else |
+| `409` | Retries exhausted under contention (safe to retry with the same key), or an email already registered |
 | `422` | Business rule violated, or a key reused for a different request |
 | `429` | Rate limit reached; see `Retry-After` |
 
-Swagger UI is at `/swagger` in Development. [`src/Wallet.Api/Wallet.Api.http`](src/Wallet.Api/Wallet.Api.http)
-has ready-made requests.
+Swagger UI is at `/swagger` in Development. Get a token from `/api/auth/register`, then use
+**Authorize**. [`src/Wallet.Api/Wallet.Api.http`](src/Wallet.Api/Wallet.Api.http) has ready-made
+requests, starting with sign-in.
 
 ## Running it
 
@@ -241,7 +285,7 @@ has ready-made requests.
 
 ```bash
 docker compose up --build
-# Dashboard:    http://localhost:8080
+# Dashboard:    http://localhost:8080 (create an account on the sign-in screen)
 # API:          http://localhost:8080/swagger
 # RabbitMQ UI:  http://localhost:15672 (guest / guest)
 # Postgres:     localhost:5433 (wallet / wallet)
@@ -268,8 +312,11 @@ npm run dev     # http://localhost:5173 with hot reload
 Without RabbitMQ the dashboard still works, but it refreshes after your own actions instead of
 receiving live pushes.
 
-Migrations are applied by the API on startup in Development (`Database:MigrateOnStartup`). A production
-deploy would run them as a separate release step (`dotnet ef migrations bundle`).
+Migrations are applied by the API on startup locally (`Database:MigrateOnStartup`). The Azure deployment
+runs them as a separate release step with an EF Core migration bundle.
+
+**Azure:** see [docs/deploy-azure.md](docs/deploy-azure.md). It covers Container Apps, PostgreSQL Flexible
+Server, OIDC sign-in from GitHub Actions, migrations as a release step, and the one-time setup.
 
 ## Tests
 
@@ -277,7 +324,8 @@ deploy would run them as a separate release step (`dotnet ef migrations bundle`)
 dotnet test
 ```
 
-- **Unit tests** (`tests/Wallet.UnitTests`) cover the domain rules: balancing, overdrafts and the payout state machine.
+- **Unit tests** (`tests/Wallet.UnitTests`) cover the domain rules: balancing, overdrafts, the payout state
+  machine, user registration and account ownership.
 - **Integration tests** (`tests/Wallet.IntegrationTests`) host the real API with `WebApplicationFactory`
   against PostgreSQL, RabbitMQ and Redis started by **Testcontainers**, plus the fake bank and a worker:
   - 50 parallel transfers out of one account must lose no updates.
@@ -289,16 +337,23 @@ dotnet test
   - Redis must serve replays, and must rate-limit money-moving requests.
   - SignalR must push a deposit to a watching dashboard, only to connections watching that account,
     and must refuse to watch unknown accounts.
-- **Dashboard tests** (`dashboard/`, Vitest) cover amount parsing without floating point, and the live-feed
-  merge rules: no duplicates, and never rolling a balance back.
+  - Auth: no token or a forged token gets 401. Another user's account behaves as if it didn't exist
+    (read, deposit, withdraw, pay out). Transfers work only from your own account. Two users can
+    share an idempotency key. The hub rejects strangers. Health endpoints are public.
+- **Dashboard tests** (`dashboard/`, Vitest) cover amount parsing without floating point, the live-feed
+  merge rules (no duplicates, never rolling a balance back), and dropping expired sessions.
 
 Run the dashboard tests with `cd dashboard && npm test`. Testcontainers needs Docker. Without it, set `WALLET_TEST_CONNECTION_STRING` (for example
 `Host=localhost;Database=wallet_tests;Username=wallet;Password=wallet`). You can also set
 `WALLET_TEST_RABBITMQ` and `WALLET_TEST_REDIS`; tests needing a missing service are skipped.
 
-CI (GitHub Actions) runs all tests and type-checks and builds the dashboard. It then starts the full Compose
-stack, drives a deposit and a payout end to end through the worker, the fake bank and RabbitMQ, and
-checks that the dashboard and the SignalR hub are served.
+CI (GitHub Actions) runs all tests, type-checks and builds the dashboard, and compiles the Bicep templates.
+It then starts the full Compose stack and checks it end to end:
+
+- the readiness probe passes;
+- requests without a token are refused;
+- signing up, depositing and paying out work, through the worker, the fake bank and RabbitMQ;
+- the dashboard is served, and the SignalR hub requires a token.
 
 ## Project layout
 
@@ -306,19 +361,24 @@ checks that the dashboard and the SignalR hub are served.
 src/
   Wallet.Domain/          entities and business rules, no dependencies
   Wallet.Application/     use cases, idempotency + retry, outbox events, payout processor, ports
-  Wallet.Infrastructure/  EF Core, migrations, RabbitMQ, Redis, bank HTTP client
-  Wallet.Api/             controllers, error mapping, rate limiting, SignalR hub, composition root
+  Wallet.Infrastructure/  EF Core, migrations, RabbitMQ, Redis, bank client, password hashing, health checks, logging
+  Wallet.Api/             controllers, JWT auth, error mapping, rate limiting, SignalR hub, composition root
   Wallet.Worker/          background host: outbox dispatcher, notifications consumer, payouts
   Wallet.FakeBank/        stand-in for an outside bank's payout API
 tests/
   Wallet.UnitTests/
   Wallet.IntegrationTests/
 dashboard/                React + TypeScript (Vite) dashboard, served by the API
+infra/                    Bicep for Azure Container Apps + PostgreSQL Flexible Server
+docs/                     deployment guide
 ```
 
 Commit hook: `scripts/hooks/commit-msg` enforces the repo's commit-message policy. Install it with
 `cp scripts/hooks/commit-msg .git/hooks/commit-msg`.
 
-## Roadmap
+## What I'd add next
 
-- **Stage 4, cloud:** JWT auth, Azure deployment, Serilog structured logging, health checks.
+- Refresh tokens with rotation, and sign-out that revokes them.
+- Managed Redis and a managed message broker in Azure, plus private networking for PostgreSQL.
+- OpenTelemetry traces across API → outbox → RabbitMQ → worker.
+- Keyset (cursor) paging for very long histories.

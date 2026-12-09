@@ -82,6 +82,7 @@ public sealed class WalletApiFactory : WebApplicationFactory<Program>, IAsyncLif
         builder.UseSetting("ConnectionStrings:Redis", RedisConnectionString);
         builder.UseSetting("RabbitMq:ConnectionString", RabbitConnectionString);
         builder.UseSetting("Database:MigrateOnStartup", "true");
+        builder.UseSetting("Jwt:SigningKey", "integration-tests-signing-key-0123456789abcdef");
         // High enough that parallel tests rarely surface a 409; the tests still retry if one does.
         builder.UseSetting("Ledger:MaxConcurrencyAttempts", "10");
         // Effectively unlimited, except in the test that is about rate limiting.

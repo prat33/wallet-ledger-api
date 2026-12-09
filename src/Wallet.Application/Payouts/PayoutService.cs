@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Wallet.Application.Abstractions;
+using Wallet.Application.Auth;
 using Wallet.Application.Common;
 using Wallet.Application.Idempotency;
 using Wallet.Application.Ledger;
@@ -26,7 +27,7 @@ public sealed record PayoutDto(
 }
 
 public sealed class PayoutService(
-    IWalletDbContext db, IdempotentExecutor executor, LedgerWriter writer, TimeProvider clock)
+    IWalletDbContext db, IdempotentExecutor executor, LedgerWriter writer, ICurrentUser currentUser, TimeProvider clock)
 {
     /// <summary>
     /// Step 1 only: reserve the funds and record the payout, atomically. The bank is called later by
@@ -39,9 +40,10 @@ public sealed class PayoutService(
             IdempotentExecutor.Fingerprint("payout", accountId, amount, destination),
             async () =>
             {
+                var userId = currentUser.RequireUserId();
                 var account = await db.Accounts
-                                  .SingleOrDefaultAsync(a => a.Id == accountId && a.Type == AccountType.Customer,
-                                      cancellationToken)
+                                  .SingleOrDefaultAsync(a => a.Id == accountId && a.Type == AccountType.Customer &&
+                                                             a.OwnerId == userId, cancellationToken)
                               ?? throw new NotFoundException("Account", accountId);
 
                 var (payout, reservation) = Payout.Request(account, amount, destination, clock.GetUtcNow());
@@ -53,7 +55,12 @@ public sealed class PayoutService(
 
     public async Task<PayoutDto> GetAsync(Guid id, CancellationToken cancellationToken)
     {
-        var payout = await db.Payouts.AsNoTracking().SingleOrDefaultAsync(p => p.Id == id, cancellationToken)
+        var userId = currentUser.RequireUserId();
+        var payout = await (
+                         from p in db.Payouts.AsNoTracking()
+                         join a in db.Accounts on p.AccountId equals a.Id
+                         where p.Id == id && a.OwnerId == userId
+                         select p).SingleOrDefaultAsync(cancellationToken)
                      ?? throw new NotFoundException("Payout", id);
         return PayoutDto.From(payout);
     }

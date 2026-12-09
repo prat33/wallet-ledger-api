@@ -20,6 +20,10 @@ internal sealed class AccountConfiguration : IEntityTypeConfiguration<Account>
         builder.Property(a => a.Currency).HasMaxLength(3).IsFixedLength().IsRequired();
         builder.Property(a => a.Type).HasConversion<string>().HasMaxLength(20);
 
+        // Customer accounts belong to a user; system accounts have no owner.
+        builder.HasOne<User>().WithMany().HasForeignKey(a => a.OwnerId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasIndex(a => a.OwnerId);
+
         // A uint marked as row version maps to PostgreSQL's built-in xmin column. EF adds
         // "WHERE xmin = @original" to every UPDATE; zero rows affected means a concurrent change.
         builder.Property(a => a.Version).IsRowVersion();

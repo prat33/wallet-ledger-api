@@ -24,9 +24,11 @@ public sealed class Account
         Currency = null!;
     }
 
-    private Account(Guid id, string ownerName, string currency, AccountType type, DateTimeOffset createdAt)
+    private Account(Guid id, Guid? ownerId, string ownerName, string currency, AccountType type,
+        DateTimeOffset createdAt)
     {
         Id = id;
+        OwnerId = ownerId;
         OwnerName = ownerName;
         Currency = currency;
         Type = type;
@@ -34,6 +36,11 @@ public sealed class Account
     }
 
     public Guid Id { get; private set; }
+
+    /// <summary>The user who owns a customer account. Null for system accounts, which nobody owns.</summary>
+    public Guid? OwnerId { get; private set; }
+
+    /// <summary>Name shown on the account (it may differ from the user's own name, e.g. "Savings").</summary>
     public string OwnerName { get; private set; }
     public string Currency { get; private set; }
     public AccountType Type { get; private set; }
@@ -49,7 +56,9 @@ public sealed class Account
     /// </summary>
     public uint Version { get; private set; }
 
-    public static Account OpenCustomer(string ownerName, string currency, DateTimeOffset now)
+    public bool IsOwnedBy(Guid userId) => Type == AccountType.Customer && OwnerId == userId;
+
+    public static Account OpenCustomer(Guid ownerId, string ownerName, string currency, DateTimeOffset now)
     {
         if (string.IsNullOrWhiteSpace(ownerName))
             throw new DomainException("invalid-owner", "Owner name is required.");
@@ -58,11 +67,11 @@ public sealed class Account
         if (!Currencies.IsSupported(currency))
             throw new DomainException("unsupported-currency", $"Currency '{currency}' is not supported.");
 
-        return new Account(Guid.CreateVersion7(now), ownerName.Trim(), currency, AccountType.Customer, now);
+        return new Account(Guid.CreateVersion7(now), ownerId, ownerName.Trim(), currency, AccountType.Customer, now);
     }
 
     public static Account OpenSystem(Guid id, string currency, DateTimeOffset createdAt) =>
-        new(id, $"External funds ({currency})", currency, AccountType.System, createdAt);
+        new(id, null, $"External funds ({currency})", currency, AccountType.System, createdAt);
 
     /// <summary>
     /// Applies one ledger leg to the cached balance. Only <see cref="LedgerTransaction"/> calls this,

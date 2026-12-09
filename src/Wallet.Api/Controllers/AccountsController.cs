@@ -14,7 +14,13 @@ namespace Wallet.Api.Controllers;
 [Produces("application/json")]
 public sealed class AccountsController(AccountService accounts, LedgerService ledger) : ControllerBase
 {
-    /// <summary>Opens a new customer wallet with a zero balance.</summary>
+    /// <summary>The signed-in user's accounts.</summary>
+    [HttpGet]
+    [ProducesResponseType<IReadOnlyList<AccountDto>>(StatusCodes.Status200OK)]
+    public Task<IReadOnlyList<AccountDto>> List(CancellationToken cancellationToken) =>
+        accounts.ListMineAsync(cancellationToken);
+
+    /// <summary>Opens a new wallet for the signed-in user, with a zero balance.</summary>
     [HttpPost]
     [ProducesResponseType<AccountDto>(StatusCodes.Status201Created)]
     [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
@@ -63,7 +69,7 @@ public sealed class AccountsController(AccountService accounts, LedgerService le
     public async Task<ActionResult<TransactionDto>> Deposit(
         Guid id,
         AmountRequest request,
-        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxKeyLength)] string idempotencyKey,
+        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxClientKeyLength)] string idempotencyKey,
         CancellationToken cancellationToken) =>
         StatusCode(StatusCodes.Status201Created,
             await ledger.DepositAsync(id, request.Amount, idempotencyKey, cancellationToken));
@@ -79,7 +85,7 @@ public sealed class AccountsController(AccountService accounts, LedgerService le
     public async Task<ActionResult<TransactionDto>> Withdraw(
         Guid id,
         AmountRequest request,
-        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxKeyLength)] string idempotencyKey,
+        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxClientKeyLength)] string idempotencyKey,
         CancellationToken cancellationToken) =>
         StatusCode(StatusCodes.Status201Created,
             await ledger.WithdrawAsync(id, request.Amount, idempotencyKey, cancellationToken));

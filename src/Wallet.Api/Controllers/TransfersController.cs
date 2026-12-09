@@ -23,7 +23,7 @@ public sealed class TransfersController(LedgerService ledger) : ControllerBase
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status429TooManyRequests)]
     public async Task<ActionResult<TransactionDto>> Create(
         TransferRequest request,
-        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxKeyLength)] string idempotencyKey,
+        [FromHeader(Name = Headers.IdempotencyKey), Required, StringLength(IdempotencyRecord.MaxClientKeyLength)] string idempotencyKey,
         CancellationToken cancellationToken) =>
         StatusCode(StatusCodes.Status201Created,
             await ledger.TransferAsync(request.FromAccountId, request.ToAccountId, request.Amount, idempotencyKey,

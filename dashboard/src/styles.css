@@ -18,7 +18,7 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
   color-scheme: light dark;
-  font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   font-size: 15px;
   line-height: 1.5;
   color: var(--ink);
@@ -100,6 +100,49 @@ code {
   height: 22px;
   border-radius: 6px;
   background: linear-gradient(135deg, var(--accent) 0 50%, var(--ink) 50% 100%);
+}
+
+.topbar-end {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.user {
+  font-size: 14px;
+  font-weight: 500;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Sign-in */
+.signin {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 24px 16px;
+}
+
+.signin-card {
+  width: 100%;
+  max-width: 400px;
+  padding: 28px;
+}
+
+.signin-card h1 {
+  font-size: 22px;
+  letter-spacing: -0.02em;
+}
+
+.stack-plain {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .status {
@@ -530,10 +573,6 @@ input[aria-invalid='true'] {
   color: var(--danger);
 }
 
-.forget {
-  align-self: flex-start;
-}
-
 @keyframes pulse {
   50% {
     opacity: 0.35;
@@ -558,6 +597,14 @@ input[aria-invalid='true'] {
 @media (max-width: 860px) {
   .app {
     padding: 0 16px 32px;
+  }
+
+  .topbar-end {
+    gap: 10px;
+  }
+
+  .user {
+    display: none;
   }
 
   .layout {

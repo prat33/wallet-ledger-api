@@ -57,6 +57,14 @@ jobs:
       - name: Type-check and build
         run: npm run build
 
+  infrastructure:
+    name: Validate Azure templates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Compiles and lints the Bicep without needing an Azure subscription.
+      - run: az bicep build --file infra/main.bicep --stdout > /dev/null
+
   compose-smoke-test:
     name: Docker Compose smoke test
     runs-on: ubuntu-latest
@@ -67,29 +75,37 @@ jobs:
       - name: Start the whole system
         run: docker compose up -d --build --wait
 
-      - name: Deposit, pay out, and see the worker finish it
+      - name: Sign up, deposit, pay out, and see the worker finish it
         run: |
           set -euo pipefail
           api=http://localhost:8080
           # The container is "started" before Kestrel listens; until then Docker's port proxy
           # resets the connection, so retry on any error, not only "connection refused".
-          account=$(curl -fsS --retry 15 --retry-all-errors --retry-delay 2             -X POST $api/api/accounts             -H 'Content-Type: application/json'             -d '{"ownerName":"Smoke test","currency":"INR"}')
-          id=$(echo "$account" | jq -r .id)
-          curl -fsS -X POST "$api/api/accounts/$id/deposits"             -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-1' -d '{"amount":12345}'
-          payout=$(curl -fsS -X POST "$api/api/accounts/$id/payouts"             -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-2'             -d '{"amount":2345,"destination":"ACC-SMOKE"}' | jq -r .id)
+          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 $api/health/live
+          curl -fsS $api/health/ready | jq -e '.status == "Healthy"'
+
+          # Without a token the API refuses to answer.
+          test "$(curl -s -o /dev/null -w '%{http_code}' $api/api/accounts)" = "401"
+
+          token=$(curl -fsS -X POST $api/api/auth/register             -H 'Content-Type: application/json'             -d '{"email":"smoke@example.test","displayName":"Smoke test","password":"smoke-test-password"}'             | jq -r .accessToken)
+          auth="Authorization: Bearer $token"
+
+          id=$(curl -fsS -X POST $api/api/accounts -H "$auth"             -H 'Content-Type: application/json' -d '{"ownerName":"Smoke test","currency":"INR"}' | jq -r .id)
+          curl -fsS -X POST "$api/api/accounts/$id/deposits" -H "$auth"             -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-1' -d '{"amount":12345}'
+          payout=$(curl -fsS -X POST "$api/api/accounts/$id/payouts" -H "$auth"             -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-2'             -d '{"amount":2345,"destination":"ACC-SMOKE"}' | jq -r .id)
 
           # The worker calls the fake bank (which fails 20% of calls) until the payout completes.
           for i in $(seq 1 60); do
-            status=$(curl -fsS "$api/api/payouts/$payout" | jq -r .status)
+            status=$(curl -fsS "$api/api/payouts/$payout" -H "$auth" | jq -r .status)
             [ "$status" = "Completed" ] && break
             sleep 1
           done
           test "$status" = "Completed"
-          test "$(curl -fsS "$api/api/accounts/$id" | jq -r .balance)" = "10000"
+          test "$(curl -fsS "$api/api/accounts/$id" -H "$auth" | jq -r .balance)" = "10000"
 
           # Events went outbox -> RabbitMQ -> worker -> notifications.
           for i in $(seq 1 30); do
-            count=$(curl -fsS "$api/api/accounts/$id/notifications" | jq length)
+            count=$(curl -fsS "$api/api/accounts/$id/notifications" -H "$auth" | jq length)
             [ "$count" -ge 2 ] && break
             sleep 1
           done
@@ -99,7 +115,8 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS http://localhost:8080/ | grep -q '<title>Wallet dashboard</title>'
-          curl -fsS -X POST 'http://localhost:8080/hubs/wallet/negotiate?negotiateVersion=1' | jq -e .connectionToken
+          # The hub requires a token, like the rest of the API.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST 'http://localhost:8080/hubs/wallet/negotiate?negotiateVersion=1')" = "401"
 
       - name: Show logs on failure
         if: failure()

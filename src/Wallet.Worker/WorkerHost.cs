@@ -1,5 +1,6 @@
 using Wallet.Application;
 using Wallet.Infrastructure;
+using Wallet.Infrastructure.Logging;
 using Wallet.Worker.Services;
 
 namespace Wallet.Worker;
@@ -26,6 +27,7 @@ public static class WorkerHost
         if (overrides is not null)
             builder.Configuration.AddInMemoryCollection(overrides);
 
+        builder.Services.AddWalletLogging(builder.Configuration, builder.Environment, "Wallet.Worker");
         builder.Services.AddApplication();
         builder.Services.AddInfrastructure();
 

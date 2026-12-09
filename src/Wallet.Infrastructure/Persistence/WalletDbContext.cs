@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using Wallet.Application.Abstractions;
+using Wallet.Application.Auth;
 using Wallet.Application.Common;
 using Wallet.Application.Idempotency;
 using Wallet.Application.Messaging;
@@ -11,6 +12,7 @@ namespace Wallet.Infrastructure.Persistence;
 
 public sealed class WalletDbContext(DbContextOptions<WalletDbContext> options) : DbContext(options), IWalletDbContext
 {
+    public DbSet<User> Users => Set<User>();
     public DbSet<Account> Accounts => Set<Account>();
     public DbSet<LedgerTransaction> Transactions => Set<LedgerTransaction>();
     public DbSet<LedgerEntry> Entries => Set<LedgerEntry>();
@@ -65,6 +67,14 @@ public sealed class WalletDbContext(DbContextOptions<WalletDbContext> options) :
                                            })
         {
             throw new DuplicateMessageException(ex);
+        }
+        catch (DbUpdateException ex) when (ex.InnerException is PostgresException
+                                           {
+                                               SqlState: PostgresErrorCodes.UniqueViolation,
+                                               TableName: "users",
+                                           })
+        {
+            throw new EmailAlreadyRegisteredException(ex);
         }
     }
 }

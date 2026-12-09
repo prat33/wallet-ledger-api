@@ -1,0 +1,140 @@
+name: Deploy to Azure
+
+# Manual on purpose: Azure costs money, so nothing deploys until the one-time setup in
+# docs/deploy-azure.md is done and someone presses "Run workflow".
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write # push images to GitHub Container Registry
+  id-token: write # sign in to Azure with OIDC (no stored Azure password)
+
+concurrency:
+  group: deploy-azure
+  cancel-in-progress: false
+
+env:
+  RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/wallet-ledger
+
+jobs:
+  images:
+    name: Build and push images
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [api, worker, fakebank]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.target }}:${{ github.sha }}
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.target }}:latest
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+  deploy:
+    name: Deploy
+    runs-on: ubuntu-latest
+    needs: images
+    environment: azure
+    # Secrets reach scripts as environment variables, never pasted into the script text.
+    env:
+      POSTGRES_ADMIN_PASSWORD: ${{ secrets.POSTGRES_ADMIN_PASSWORD }}
+      JWT_SIGNING_KEY: ${{ secrets.JWT_SIGNING_KEY }}
+      GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Step 1: shared infrastructure only (network, environment, PostgreSQL). Idempotent.
+      - name: Provision infrastructure
+        id: infra
+        run: |
+          set -euo pipefail
+          outputs=$(az deployment group create \
+            --resource-group "$RESOURCE_GROUP" \
+            --template-file infra/main.bicep \
+            --parameters deployApps=false \
+                         postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
+                         jwtSigningKey="$JWT_SIGNING_KEY" \
+            --query properties.outputs -o json)
+          echo "server=$(echo "$outputs" | jq -r .postgresServerName.value)" >> "$GITHUB_OUTPUT"
+          echo "host=$(echo "$outputs" | jq -r .postgresHost.value)" >> "$GITHUB_OUTPUT"
+
+      # Step 2: migrations as a release step, before any new code runs against the database.
+      # The bundle is a self-contained executable that applies pending EF Core migrations.
+      - name: Build migration bundle
+        run: |
+          dotnet tool restore
+          dotnet ef migrations bundle \
+            --project src/Wallet.Infrastructure --startup-project src/Wallet.Infrastructure \
+            --self-contained -r linux-x64 -o efbundle
+
+      - name: Open the database firewall for this runner
+        id: firewall
+        run: |
+          ip=$(curl -fsS https://api.ipify.org)
+          az postgres flexible-server firewall-rule create \
+            --resource-group "$RESOURCE_GROUP" --name "${{ steps.infra.outputs.server }}" \
+            --rule-name "deploy-${{ github.run_id }}" --start-ip-address "$ip" --end-ip-address "$ip" -o none
+
+      - name: Apply migrations
+        run: |
+          ./efbundle --connection "Host=${{ steps.infra.outputs.host }};Database=wallet;Username=walletadmin;Password=$POSTGRES_ADMIN_PASSWORD;SSL Mode=Require"
+
+      - name: Close the database firewall
+        if: always() && steps.firewall.outcome != 'skipped'
+        run: |
+          az postgres flexible-server firewall-rule delete \
+            --resource-group "$RESOURCE_GROUP" --name "${{ steps.infra.outputs.server }}" \
+            --rule-name "deploy-${{ github.run_id }}" --yes -o none || true
+
+      # Step 3: roll out the apps on the images built above.
+      - name: Deploy container apps
+        id: apps
+        run: |
+          set -euo pipefail
+          url=$(az deployment group create \
+            --resource-group "$RESOURCE_GROUP" \
+            --template-file infra/main.bicep \
+            --parameters deployApps=true \
+                         imagePrefix="$IMAGE_PREFIX" imageTag="${{ github.sha }}" \
+                         registryUsername="$GHCR_USERNAME" \
+                         registryPassword="$GHCR_TOKEN" \
+                         postgresAdminPassword="$POSTGRES_ADMIN_PASSWORD" \
+                         jwtSigningKey="$JWT_SIGNING_KEY" \
+            --query properties.outputs.apiUrl.value -o tsv)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Wait until the API is ready
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS "${{ steps.apps.outputs.url }}/health/ready"; then exit 0; fi
+            sleep 10
+          done
+          exit 1
+
+      - name: Summary
+        run: echo "Deployed ${{ github.sha }} to ${{ steps.apps.outputs.url }}" >> "$GITHUB_STEP_SUMMARY"

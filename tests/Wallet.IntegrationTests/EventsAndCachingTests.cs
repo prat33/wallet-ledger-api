@@ -13,7 +13,7 @@ namespace Wallet.IntegrationTests;
 [Collection(ApiCollection.Name)]
 public class EventsAndCachingTests(WalletApiFactory factory)
 {
-    private readonly WalletClient _api = new(factory.CreateClient());
+    private readonly WalletClient _api = WalletClient.Create(factory);
 
     [RequiresRabbitMqFact]
     public async Task Transactions_flow_through_the_outbox_and_RabbitMQ_into_notifications()
@@ -73,8 +73,10 @@ public class EventsAndCachingTests(WalletApiFactory factory)
         var key = WalletClient.NewKey();
 
         var first = await WalletClient.ReadTransactionAsync(await _api.DepositAsync(account.Id, 900, key));
+        var me = await _api.GetMeAsync();
+        // Stored keys are scoped to the user, so another user's identical key can't collide.
         var cached = await (await factory.Services.GetRequiredService<RedisConnection>().GetDatabaseAsync())!
-            .StringGetAsync($"idem:{key}");
+            .StringGetAsync($"idem:{me.Id:N}:{key}");
         var replay = await WalletClient.ReadTransactionAsync(await _api.DepositAsync(account.Id, 900, key));
 
         Assert.True(cached.HasValue);
@@ -91,7 +93,7 @@ public class EventsAndCachingTests(WalletApiFactory factory)
             b.UseSetting("RateLimiting:Window", "00:01:00");
             b.UseSetting("RateLimiting:KeyPrefix", $"rl-test-{Guid.NewGuid():N}");
         });
-        var api = new WalletClient(limited.CreateClient());
+        var api = WalletClient.Create(limited);
         var account = await api.OpenAccountAsync();
 
         var statuses = new List<HttpStatusCode>();

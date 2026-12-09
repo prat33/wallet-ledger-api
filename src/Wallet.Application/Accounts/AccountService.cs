@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Wallet.Application.Abstractions;
+using Wallet.Application.Auth;
 using Wallet.Application.Common;
 using Wallet.Application.Notifications;
 using Wallet.Domain;
@@ -16,11 +17,11 @@ public sealed record HistoryItemDto(Guid TransactionId, TransactionType Type, lo
 
 public sealed record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, long TotalCount);
 
-public sealed class AccountService(IWalletDbContext db, TimeProvider clock)
+public sealed class AccountService(IWalletDbContext db, ICurrentUser currentUser, TimeProvider clock)
 {
     public async Task<AccountDto> OpenAsync(string ownerName, string currency, CancellationToken cancellationToken)
     {
-        var account = Account.OpenCustomer(ownerName, currency, clock.GetUtcNow());
+        var account = Account.OpenCustomer(currentUser.RequireUserId(), ownerName, currency, clock.GetUtcNow());
         db.Accounts.Add(account);
         await db.SaveChangesAsync(cancellationToken);
         return AccountDto.From(account);
@@ -28,8 +29,19 @@ public sealed class AccountService(IWalletDbContext db, TimeProvider clock)
 
     public async Task<AccountDto> GetAsync(Guid id, CancellationToken cancellationToken)
     {
-        var account = await FindCustomerAsync(id, cancellationToken);
+        var account = await FindOwnedAsync(id, cancellationToken);
         return AccountDto.From(account);
+    }
+
+    /// <summary>The signed-in user's accounts, oldest first.</summary>
+    public async Task<IReadOnlyList<AccountDto>> ListMineAsync(CancellationToken cancellationToken)
+    {
+        var userId = currentUser.RequireUserId();
+        return await db.Accounts.AsNoTracking()
+            .Where(a => a.OwnerId == userId && a.Type == AccountType.Customer)
+            .OrderBy(a => a.CreatedAt)
+            .Select(a => new AccountDto(a.Id, a.OwnerName, a.Currency, a.Balance, a.CreatedAt))
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>
@@ -40,7 +52,7 @@ public sealed class AccountService(IWalletDbContext db, TimeProvider clock)
     public async Task<PagedResult<HistoryItemDto>> GetHistoryAsync(
         Guid accountId, int page, int pageSize, CancellationToken cancellationToken)
     {
-        await FindCustomerAsync(accountId, cancellationToken);
+        await FindOwnedAsync(accountId, cancellationToken);
 
         var entries = db.Entries.AsNoTracking().Where(e => e.AccountId == accountId);
         var total = await entries.LongCountAsync(cancellationToken);
@@ -61,7 +73,7 @@ public sealed class AccountService(IWalletDbContext db, TimeProvider clock)
     public async Task<IReadOnlyList<NotificationDto>> GetNotificationsAsync(
         Guid accountId, int limit, CancellationToken cancellationToken)
     {
-        await FindCustomerAsync(accountId, cancellationToken);
+        await FindOwnedAsync(accountId, cancellationToken);
 
         return await db.Notifications.AsNoTracking()
             .Where(n => n.AccountId == accountId)
@@ -71,8 +83,16 @@ public sealed class AccountService(IWalletDbContext db, TimeProvider clock)
             .ToListAsync(cancellationToken);
     }
 
-    private async Task<Account> FindCustomerAsync(Guid id, CancellationToken cancellationToken) =>
-        await db.Accounts.AsNoTracking()
-            .SingleOrDefaultAsync(a => a.Id == id && a.Type == AccountType.Customer, cancellationToken)
-        ?? throw new NotFoundException("Account", id);
+    /// <summary>
+    /// Someone else's account answers 404, exactly like one that doesn't exist, so ids can't be
+    /// probed to learn which accounts exist.
+    /// </summary>
+    private async Task<Account> FindOwnedAsync(Guid id, CancellationToken cancellationToken)
+    {
+        var userId = currentUser.RequireUserId();
+        return await db.Accounts.AsNoTracking()
+                   .SingleOrDefaultAsync(a => a.Id == id && a.Type == AccountType.Customer && a.OwnerId == userId,
+                       cancellationToken)
+               ?? throw new NotFoundException("Account", id);
+    }
 }

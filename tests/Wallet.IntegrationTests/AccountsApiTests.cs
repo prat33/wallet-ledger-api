@@ -9,7 +9,7 @@ namespace Wallet.IntegrationTests;
 [Collection(ApiCollection.Name)]
 public class AccountsApiTests(WalletApiFactory factory)
 {
-    private readonly WalletClient _api = new(factory.CreateClient());
+    private readonly WalletClient _api = WalletClient.Create(factory);
 
     [Fact]
     public async Task Open_then_get_returns_a_zero_balance_account()
