@@ -9,6 +9,9 @@ export type HubStatus = 'connecting' | 'live' | 'reconnecting' | 'offline'
  * Keeps one SignalR connection open and watches the given accounts on it. Group membership is
  * per connection, so after a reconnect every account is watched again and the caller reloads
  * balances, because pushes sent while disconnected are not replayed.
+ *
+ * The connection is closed while the tab is hidden and reopened when it is shown again. A
+ * background tab then costs the server nothing, and free hosts that sleep when idle can sleep.
  */
 export function useWalletHub(
   accountIds: string[],
@@ -46,6 +49,8 @@ export function useWalletHub(
 
   useEffect(() => {
     let disposed = false
+    let paused = false
+    let resumed = false
     let retryTimer: ReturnType<typeof setTimeout> | undefined
     const connection = new HubConnectionBuilder()
       // Read on every (re)connect, so a fresh token is used after signing in again.
@@ -64,8 +69,8 @@ export function useWalletHub(
       handlers.current.onReconnected()
     })
     connection.onclose(() => {
-      if (disposed) return
       watched.current.clear()
+      if (disposed || paused) return
       setStatus('offline')
       retryTimer = setTimeout(start, 5000)
     })
@@ -74,19 +79,35 @@ export function useWalletHub(
     async function start() {
       try {
         await connection.start()
-        if (disposed) return
+        if (disposed || paused) return
         setStatus('live')
         await syncWatches()
+        if (resumed) handlers.current.onReconnected()
       } catch {
-        if (disposed) return
+        if (disposed || paused) return
         setStatus('offline')
         retryTimer = setTimeout(start, 5000)
       }
     }
+    function onVisibilityChange() {
+      if (document.hidden) {
+        paused = true
+        clearTimeout(retryTimer)
+        void connection.stop()
+      } else if (paused) {
+        paused = false
+        resumed = true
+        setStatus('connecting')
+        void start()
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
     void start()
 
     return () => {
       disposed = true
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       clearTimeout(retryTimer)
       void connection.stop()
     }

@@ -1,0 +1,21 @@
+# Free hosting on Render (see docs/deploy-free.md). One free web service runs the API, worker and
+# fake bank together (the Dockerfile's last stage). PostgreSQL, Redis and RabbitMQ come from free
+# managed services; paste their connection strings when Render asks.
+services:
+  - type: web
+    name: wallet-ledger
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Liveness only: a slow external service shouldn't make Render restart the app.
+    healthCheckPath: /health/live
+    envVars:
+      - key: ConnectionStrings__Wallet
+        sync: false # Neon, e.g. Host=…;Database=neondb;Username=…;Password=…;SSL Mode=Require;Maximum Pool Size=20
+      - key: ConnectionStrings__Redis
+        sync: false # Upstash, e.g. …upstash.io:6379,password=…,ssl=True,abortConnect=False
+      - key: RabbitMq__ConnectionString
+        sync: false # CloudAMQP, the amqps://… URL
+      - key: Jwt__SigningKey
+        generateValue: true # Render creates a random secret, never stored in the repo

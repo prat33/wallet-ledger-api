@@ -76,47 +76,7 @@ jobs:
         run: docker compose up -d --build --wait
 
       - name: Sign up, deposit, pay out, and see the worker finish it
-        run: |
-          set -euo pipefail
-          api=http://localhost:8080
-          # The container is "started" before Kestrel listens; until then Docker's port proxy
-          # resets the connection, so retry on any error, not only "connection refused".
-          curl -fsS --retry 15 --retry-all-errors --retry-delay 2 $api/health/live
-          curl -fsS $api/health/ready | jq -e '.status == "Healthy"'
-
-          # Without a token the API refuses to answer.
-          test "$(curl -s -o /dev/null -w '%{http_code}' $api/api/accounts)" = "401"
-
-          token=$(curl -fsS -X POST $api/api/auth/register             -H 'Content-Type: application/json'             -d '{"email":"smoke@example.test","displayName":"Smoke test","password":"smoke-test-password"}'             | jq -r .accessToken)
-          auth="Authorization: Bearer $token"
-
-          id=$(curl -fsS -X POST $api/api/accounts -H "$auth"             -H 'Content-Type: application/json' -d '{"ownerName":"Smoke test","currency":"INR"}' | jq -r .id)
-          curl -fsS -X POST "$api/api/accounts/$id/deposits" -H "$auth"             -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-1' -d '{"amount":12345}'
-          payout=$(curl -fsS -X POST "$api/api/accounts/$id/payouts" -H "$auth"             -H 'Content-Type: application/json' -H 'Idempotency-Key: smoke-2'             -d '{"amount":2345,"destination":"ACC-SMOKE"}' | jq -r .id)
-
-          # The worker calls the fake bank (which fails 20% of calls) until the payout completes.
-          for i in $(seq 1 60); do
-            status=$(curl -fsS "$api/api/payouts/$payout" -H "$auth" | jq -r .status)
-            [ "$status" = "Completed" ] && break
-            sleep 1
-          done
-          test "$status" = "Completed"
-          test "$(curl -fsS "$api/api/accounts/$id" -H "$auth" | jq -r .balance)" = "10000"
-
-          # Events went outbox -> RabbitMQ -> worker -> notifications.
-          for i in $(seq 1 30); do
-            count=$(curl -fsS "$api/api/accounts/$id/notifications" -H "$auth" | jq length)
-            [ "$count" -ge 2 ] && break
-            sleep 1
-          done
-          test "$count" -ge 2
-
-      - name: Dashboard and real-time hub are served
-        run: |
-          set -euo pipefail
-          curl -fsS http://localhost:8080/ | grep -q '<title>Wallet dashboard</title>'
-          # The hub requires a token, like the rest of the API.
-          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST 'http://localhost:8080/hubs/wallet/negotiate?negotiateVersion=1')" = "401"
+        run: scripts/smoke-test.sh http://localhost:8080
 
       - name: Show logs on failure
         if: failure()
@@ -125,3 +85,53 @@ jobs:
       - name: Stop
         if: always()
         run: docker compose down -v
+
+  free-tier-smoke-test:
+    name: All-in-one image under free-tier limits
+    runs-on: ubuntu-latest
+    needs: [build-and-test, dashboard]
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: wallet
+          POSTGRES_PASSWORD: wallet
+          POSTGRES_DB: wallet
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U wallet" --health-interval 2s --health-retries 15
+      rabbitmq:
+        image: rabbitmq:4-management-alpine
+        ports: ["5672:5672"]
+        options: --health-cmd "rabbitmq-diagnostics -q ping" --health-interval 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v5
+
+      # Render builds the Dockerfile's last stage, so build exactly that.
+      - name: Build the image Render builds
+        run: docker build -t wallet-all-in-one .
+
+      - name: Start it with the free tier's limits (512 MB, 0.1 CPU)
+        run: >
+          docker run -d --name wallet --network host
+          --memory 512m --memory-swap 512m --cpus 0.1
+          -e PORT=8080
+          -e "ConnectionStrings__Wallet=Host=localhost;Database=wallet;Username=wallet;Password=wallet;Maximum Pool Size=20"
+          -e ConnectionStrings__Redis=localhost:6379
+          -e RabbitMq__ConnectionString=amqp://guest:guest@localhost:5672
+          -e Jwt__SigningKey=free-tier-smoke-test-signing-key-0123456789
+          wallet-all-in-one
+
+      - name: Sign up, deposit, pay out, and see the worker finish it
+        run: SMOKE_WAIT=300 scripts/smoke-test.sh http://localhost:8080
+
+      - name: All three processes still running, and memory used
+        run: |
+          docker exec wallet bash -c 'for p in Wallet.Api Wallet.Worker Wallet.FakeBank; do grep -qs "$p.dll" /proc/[0-9]*/cmdline || { echo "$p is not running"; exit 1; }; echo "$p running"; done'
+          docker stats --no-stream --format 'memory: {{.MemUsage}}' wallet
+
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs wallet

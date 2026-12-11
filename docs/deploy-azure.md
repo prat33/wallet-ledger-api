@@ -1,5 +1,7 @@
 # Deploying to Azure
 
+> This setup costs money. To host the project for free, see [deploy-free.md](deploy-free.md).
+
 The API, worker and dashboard run on **Azure Container Apps**, with **Azure Database for
 PostgreSQL Flexible Server** for the ledger. Everything is described in
 [`infra/main.bicep`](../infra/main.bicep) and deployed by the manual workflow
@@ -106,8 +108,10 @@ to use the dashboard.
 
 ## Cost and clean-up
 
-At low traffic this costs roughly **US$20–30 a month**. Most of it is PostgreSQL B1ms and the
-always-on containers (each app keeps at least one replica). Delete everything when you're done:
+Even at low traffic this costs roughly **US$40–110 a month** at list prices. Most of it is the five
+always-on container apps (each keeps at least one replica), plus about $16 for PostgreSQL B1ms,
+which is free for the first 12 months on a new Azure account. A new account's starting credit
+covers the first month. Check the Azure pricing calculator for your region. Delete everything when you're done:
 
 ```bash
 az group delete --name wallet-ledger --yes

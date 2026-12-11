@@ -1,4 +1,6 @@
-# One Dockerfile, three images. Pick one with --target api | worker | fakebank.
+# One Dockerfile, four images. Pick one with --target api | worker | fakebank | all-in-one.
+# A plain "docker build ." produces all-in-one (the last stage), because some hosts, such as
+# Render, always build the last stage.
 
 # Dashboard: React + TypeScript, built to static files that the API serves.
 FROM node:22-alpine AS dashboard
@@ -43,7 +45,6 @@ COPY --from=build /out/worker .
 USER $APP_UID
 ENTRYPOINT ["dotnet", "Wallet.Worker.dll"]
 
-# Last stage = default target, so a plain "docker build ." still produces the API.
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS api
 WORKDIR /app
 COPY --from=build /out/api .
@@ -52,3 +53,20 @@ ENV ASPNETCORE_HTTP_PORTS=8080
 EXPOSE 8080
 USER $APP_UID
 ENTRYPOINT ["dotnet", "Wallet.Api.dll"]
+
+# API + worker + fake bank in one container, for free hosting with a single web service
+# (docs/deploy-free.md). PostgreSQL, Redis and RabbitMQ stay outside.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS all-in-one
+WORKDIR /app
+COPY --from=build /out/api ./api
+COPY --from=dashboard /out/dashboard ./api/wwwroot
+COPY --from=build /out/worker ./worker
+COPY --from=build /out/fakebank ./fakebank
+COPY deploy/start-all.sh ./start-all.sh
+# Workstation GC keeps each process's memory small; the free tier has 512 MB for all three.
+ENV DOTNET_gcServer=0 \
+    ASPNETCORE_ENVIRONMENT=Production \
+    Database__MigrateOnStartup=true
+EXPOSE 8080
+USER $APP_UID
+ENTRYPOINT ["bash", "start-all.sh"]

@@ -315,6 +315,9 @@ receiving live pushes.
 Migrations are applied by the API on startup locally (`Database:MigrateOnStartup`). The Azure deployment
 runs them as a separate release step with an EF Core migration bundle.
 
+**Free hosting:** see [docs/deploy-free.md](docs/deploy-free.md). It runs on the free tiers of Render, Neon, Upstash
+and CloudAMQP, with the API, worker and fake bank in one container.
+
 **Azure:** see [docs/deploy-azure.md](docs/deploy-azure.md). It covers Container Apps, PostgreSQL Flexible
 Server, OIDC sign-in from GitHub Actions, migrations as a release step, and the one-time setup.
 
@@ -355,6 +358,9 @@ It then starts the full Compose stack and checks it end to end:
 - signing up, depositing and paying out work, through the worker, the fake bank and RabbitMQ;
 - the dashboard is served, and the SignalR hub requires a token.
 
+A second job runs the same check against the all-in-one image used for free hosting, inside the
+free tier's limits (512 MB, 0.1 CPU).
+
 ## Project layout
 
 ```
@@ -370,7 +376,9 @@ tests/
   Wallet.IntegrationTests/
 dashboard/                React + TypeScript (Vite) dashboard, served by the API
 infra/                    Bicep for Azure Container Apps + PostgreSQL Flexible Server
-docs/                     deployment guide
+deploy/, render.yaml      all-in-one container start script and Render blueprint, for free hosting
+scripts/                  end-to-end smoke test, commit hook
+docs/                     deployment guides (free, Azure)
 ```
 
 Commit hook: `scripts/hooks/commit-msg` enforces the repo's commit-message policy. Install it with
